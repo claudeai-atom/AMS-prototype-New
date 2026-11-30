@@ -23,13 +23,17 @@ import {
   WhatsThisPopover,
 } from './LibraryPrimitives';
 
-type SettingsTab = 'built-in' | 'unusual' | 'typical' | 'age-groups';
+import { computeFinalValuesFromResult } from '../../lib/libraryRules';
+
+type SettingsTab = 'built-in' | 'unusual' | 'typical' | 'age-groups' | 'restricted';
 
 export function LibrarySettingsPage() {
   const {
     activeRole,
+    athletes,
     libraryTests,
     librarySettings,
+    testResults,
     libraryReturnTarget,
     setNav,
     toggleTestDisabled,
@@ -37,16 +41,19 @@ export function LibrarySettingsPage() {
     setTestUnusualLimit,
     setTestTypicalError,
     saveLibraryAgeGroups,
+    restoreRestrictedResult,
   } = useAmsStore();
 
   const [tab, setTab] = useState<SettingsTab>('built-in');
   const [toggleTarget, setToggleTarget] = useState<LibraryTest | null>(null);
+  const [restoreTargetId, setRestoreTargetId] = useState<string | null>(null);
   const [editingSportsId, setEditingSportsId] = useState<string | null>(null);
   const [draftSports, setDraftSports] = useState<RosterSport[]>([]);
 
   const [editingLimitId, setEditingLimitId] = useState<string | null>(null);
   const [minLimitInput, setMinLimitInput] = useState('');
   const [maxLimitInput, setMaxLimitInput] = useState('');
+  const [maxDeltaInput, setMaxDeltaInput] = useState('');
 
   const [editingTeId, setEditingTeId] = useState<string | null>(null);
   const [teValueInput, setTeValueInput] = useState('');
@@ -75,6 +82,11 @@ export function LibrarySettingsPage() {
     [ageGroupsDraft]
   );
 
+  const restrictedResults = useMemo(
+    () => testResults.filter((r) => r.state === 'Removed'),
+    [testResults]
+  );
+
   if (!canManageLibrarySettings(activeRole)) {
     return <AccessDeniedView resourceName="Library Settings" requiredRoles="Admin" />;
   }
@@ -83,7 +95,7 @@ export function LibrarySettingsPage() {
     <div className="space-y-4">
       <PageHeader
         title="Library Settings"
-        subtitle="Admin-only configuration for built-in tests, unusual-result limits, typical error, and centre age groups."
+        subtitle="Admin-only configuration for built-in tests, unusual-result limits, typical error, centre age groups, and restricted records."
         backLabel={libraryReturnTarget?.label}
         onBack={libraryReturnTarget ? () => setNav(libraryReturnTarget.nav) : undefined}
       />
@@ -95,6 +107,7 @@ export function LibrarySettingsPage() {
             { id: 'unusual', label: 'Unusual-result limits' },
             { id: 'typical', label: 'Typical error' },
             { id: 'age-groups', label: `Age groups (${ageGroupsDraft.length})` },
+            { id: 'restricted', label: `Restricted records (${restrictedResults.length})` },
           ] as const
         ).map((item) => (
           <button
@@ -254,6 +267,7 @@ export function LibrarySettingsPage() {
                   <th className="px-3 py-2.5">Unit</th>
                   <th className="px-3 py-2.5">Min limit</th>
                   <th className="px-3 py-2.5">Max limit</th>
+                  <th className="px-3 py-2.5">Max change</th>
                   <th className="px-4 py-2.5 text-right">Actions</th>
                 </tr>
               </thead>
@@ -297,6 +311,22 @@ export function LibrarySettingsPage() {
                           <span className="text-slate-400 font-sans">Not set</span>
                         )}
                       </td>
+                      <td className="px-3 py-2.5 font-mono tabular-nums">
+                        {isEditing ? (
+                          <input
+                            type="number"
+                            step="any"
+                            placeholder="Optional"
+                            value={maxDeltaInput}
+                            onChange={(e) => setMaxDeltaInput(e.target.value)}
+                            className="w-24 rounded border border-slate-200 bg-white px-2 py-1 dark:border-slate-700 dark:bg-slate-800"
+                          />
+                        ) : limit?.maxDelta !== undefined ? (
+                          `±${limit.maxDelta}`
+                        ) : (
+                          <span className="text-slate-400 font-sans">Not set</span>
+                        )}
+                      </td>
                       <td className="px-4 py-2.5 text-right">
                         {isEditing ? (
                           <div className="inline-flex gap-1.5">
@@ -307,7 +337,8 @@ export function LibrarySettingsPage() {
                               onClick={() => {
                                 const minV = minLimitInput.trim() !== '' ? Number(minLimitInput) : undefined;
                                 const maxV = maxLimitInput.trim() !== '' ? Number(maxLimitInput) : undefined;
-                                const res = setTestUnusualLimit(t.id, minV, maxV);
+                                const deltaV = maxDeltaInput.trim() !== '' ? Number(maxDeltaInput) : undefined;
+                                const res = setTestUnusualLimit(t.id, minV, maxV, deltaV);
                                 if (!res.ok) {
                                   showErrorToast(res.error ?? 'Invalid limit');
                                   return;
@@ -343,6 +374,9 @@ export function LibrarySettingsPage() {
                                 setMaxLimitInput(
                                   limit?.maxLimit !== undefined ? String(limit.maxLimit) : ''
                                 );
+                                setMaxDeltaInput(
+                                  limit?.maxDelta !== undefined ? String(limit.maxDelta) : ''
+                                );
                               }}
                             >
                               {limit ? 'Edit' : 'Set limit'}
@@ -354,7 +388,7 @@ export function LibrarySettingsPage() {
                                 variant="ghost"
                                 className="h-7 text-[11px] text-rose-600"
                                 onClick={() => {
-                                  setTestUnusualLimit(t.id, undefined, undefined);
+                                  setTestUnusualLimit(t.id, undefined, undefined, undefined);
                                   showActionToast(`Cleared unusual-result limit for ${t.name}`);
                                 }}
                               >
@@ -620,6 +654,80 @@ export function LibrarySettingsPage() {
         </div>
       )}
 
+      {/* 5. RESTRICTED RECORDS */}
+      {tab === 'restricted' && (
+        <div className="space-y-3 text-xs">
+          <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+            Records removed via &quot;Remove and restrict&quot; are hidden from normal views. Only an Admin can restore them with a logged reason.
+          </div>
+          {restrictedResults.length === 0 ? (
+            <div className="rounded-xl border border-slate-200 bg-white px-4 py-8 text-center text-slate-500 dark:border-slate-800 dark:bg-slate-900">
+              No restricted records.
+            </div>
+          ) : (
+            <div className="rounded-xl border border-slate-200 bg-white overflow-x-auto dark:border-slate-800 dark:bg-slate-900">
+              <table className="w-full text-left border-collapse">
+                <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600 dark:border-slate-800 dark:bg-slate-800/80 dark:text-slate-300">
+                  <tr>
+                    <th className="px-4 py-2.5">Athlete</th>
+                    <th className="px-3 py-2.5">Test</th>
+                    <th className="px-3 py-2.5">Result</th>
+                    <th className="px-3 py-2.5">Date</th>
+                    <th className="px-3 py-2.5">Restricted by &amp; reason</th>
+                    <th className="px-4 py-2.5 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {restrictedResults.map((res) => {
+                    const ath = athletes.find((a) => a.id === res.athleteId);
+                    const test = libraryTests.find((t) => t.id === res.testId);
+                    const vals = test
+                      ? computeFinalValuesFromResult(
+                          res.trials,
+                          test,
+                          res.ratingCriteriaValues,
+                          res.ratingLevel
+                        )
+                      : {};
+                    const valueLabel =
+                      vals.finalValue !== undefined
+                        ? `${vals.finalValue}${test?.unit ? ` ${test.unit}` : ''}`
+                        : res.notTestedReason ?? '—';
+                    return (
+                      <tr key={res.id}>
+                        <td className="px-4 py-2.5 font-medium text-slate-900 dark:text-slate-100">
+                          {ath?.name ?? res.athleteId}
+                        </td>
+                        <td className="px-3 py-2.5">{test?.name ?? res.testId}</td>
+                        <td className="px-3 py-2.5 font-mono tabular-nums">{valueLabel}</td>
+                        <td className="px-3 py-2.5 font-mono tabular-nums">
+                          {res.performedDate ?? res.recordedAt.split('T')[0]}
+                        </td>
+                        <td className="px-3 py-2.5 text-slate-600 dark:text-slate-300">
+                          <div>{res.restrictedByName ?? 'Admin'}</div>
+                          <div className="text-[11px] text-slate-500">{res.restrictedReason ?? 'Restricted'}</div>
+                        </td>
+                        <td className="px-4 py-2.5 text-right">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-7 text-[11px]"
+                            onClick={() => setRestoreTargetId(res.id)}
+                          >
+                            Restore
+                          </Button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
       <ConfirmDialog
         open={Boolean(toggleTarget)}
         onOpenChange={(o) => {
@@ -642,6 +750,28 @@ export function LibrarySettingsPage() {
             `${toggleTarget.name} ${toggleTarget.enabled ? 'disabled' : 'enabled'}`
           );
           setToggleTarget(null);
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(restoreTargetId)}
+        onOpenChange={(o) => {
+          if (!o) setRestoreTargetId(null);
+        }}
+        title="Restore restricted result?"
+        description="Restoring returns this record to Published status and logs an audit entry."
+        confirmLabel="Restore record"
+        reasonRequired
+        reasonLabel="Reason (required)"
+        onConfirm={(reason) => {
+          if (!restoreTargetId) return;
+          const res = restoreRestrictedResult(restoreTargetId, reason);
+          if (!res.ok) {
+            showErrorToast(res.error ?? 'Could not restore record');
+            return;
+          }
+          showActionToast('Restricted record restored');
+          setRestoreTargetId(null);
         }}
       />
     </div>

@@ -266,6 +266,7 @@ export interface TrainingSession {
   reconstructedReason?: string;
   nudgeSentAt?: string;
   recurrenceGroupId?: string;
+  sessionTests?: SessionTestConfig[];
   audit: AuditEntry[];
 }
 
@@ -1001,6 +1002,7 @@ export interface LibraryUnusualLimit {
   testId: string;
   minLimit?: number;
   maxLimit?: number;
+  maxDelta?: number;
   updatedByName: string;
   updatedAt: string;
 }
@@ -1020,3 +1022,196 @@ export interface LibrarySettings {
   typicalErrors: Record<string, LibraryTypicalError>;
   checklistDoneIds: string[];
 }
+
+// =========================
+// Sports Science Library (Stage 2: Run testing)
+// =========================
+
+export type TestingRoundPurpose =
+  | 'Baseline'
+  | 'Mid-block'
+  | 'Pre-camp'
+  | 'Camp check'
+  | 'Post-injury screen'
+  | 'Periodic'
+  | 'Other';
+export type TestingRoundState = 'Draft' | 'Open' | 'Closed';
+
+export interface TestingRound {
+  id: string;
+  name: string;
+  purpose: TestingRoundPurpose;
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  leadId: string;
+  leadName: string;
+  athleteIds: string[];
+  testIds: string[]; // Ready test IDs
+  isBaseline: boolean;
+  state: TestingRoundState;
+  excused: Record<string, string>; // key `${athleteId}::${testId}` -> reason
+  closedAt?: string;
+  closedById?: string;
+  closedByName?: string;
+  createdById: string;
+  createdByName: string;
+  createdAt: string;
+  updatedAt: string;
+  audit: AuditEntry[];
+}
+
+export interface SessionTestRoundLink {
+  roundId?: string;
+  removed?: boolean;
+  reason?: string;
+  removedReason?: string;
+}
+
+export interface SessionTestConfig {
+  id: string;
+  testId: string;
+  testVersion?: number;
+  batteryId?: string;
+  order: number;
+  roundLink?: SessionTestRoundLink;
+}
+
+export type NotTestedReason =
+  | 'Absent'
+  | 'Not available to test'
+  | 'Declined'
+  | 'Pain or discomfort'
+  | 'Equipment'
+  | 'Time'
+  | 'Other';
+
+export const NOT_TESTED_REASONS: NotTestedReason[] = [
+  'Absent',
+  'Not available to test',
+  'Declined',
+  'Pain or discomfort',
+  'Equipment',
+  'Time',
+  'Other',
+];
+
+export interface ResultTrial {
+  trialIndex: number; // 1..N
+  value?: number;
+  leftValue?: number;
+  rightValue?: number;
+  minPart?: number;
+  secPart?: number;
+  invalid?: boolean;
+  invalidReason?: string;
+}
+
+export type TestResultState = 'Draft' | 'Submitted' | 'Published' | 'Void' | 'Removed';
+
+export interface TestResult {
+  id: string;
+  sessionId?: string;
+  roundId?: string;
+  batchId?: string;
+  importBatchId?: string;
+  origin: 'Session' | 'Imported';
+  athleteId: string;
+  testId: string;
+  testVersion: number;
+  state: TestResultState;
+  isHeld?: boolean;
+  heldReason?: string;
+  unusualFlagged?: boolean;
+  unusualDecision?: 'Corrected' | 'Kept' | 'Keep value';
+  trials: ResultTrial[];
+  finalValue?: number;
+  leftFinal?: number;
+  rightFinal?: number;
+  extraMeasureValues?: Record<string, number>;
+  ratingCriteriaValues?: Record<string, number>;
+  ratingLevel?: number;
+  conditions?: Record<string, string>;
+  method?: string;
+  performedDate?: string; // YYYY-MM-DD
+  performedTime?: string; // HH:mm
+  endedEarly?: boolean;
+  atMaximum?: boolean;
+  notTestedReason?: NotTestedReason;
+  comment?: string;
+  sportUsed?: RosterSport;
+  benchmarkIdUsed?: string;
+  benchmarkLevel?: string;
+  bodyMassSnapshotKg?: number | null;
+  bodyMassSnapshotNote?: string;
+  supersededById?: string; // set on original when corrected
+  correctedFromId?: string;
+  correctionReason?: string;
+  voidReason?: string;
+  restrictedReason?: string;
+  restrictedById?: string;
+  restrictedByName?: string;
+  restrictedAt?: string;
+  recordedById: string;
+  recordedByName: string;
+  recordedAt: string;
+  submittedById?: string;
+  submittedAt?: string;
+  publishedById?: string;
+  publishedByName?: string;
+  publishedAt?: string;
+  audit: AuditEntry[];
+}
+
+export interface LateEntryRequest {
+  id: string;
+  sessionId: string;
+  testId: string;
+  requestedById: string;
+  requestedByName: string;
+  requestedAt: string;
+  reason: string;
+  evidenceNote?: string;
+  status: 'Pending' | 'Approved' | 'Rejected';
+  decidedById?: string;
+  decidedByName?: string;
+  decidedAt?: string;
+  decisionReason?: string;
+  createdAt?: string;
+}
+
+export interface PostWindowCorrectionRequest {
+  id: string;
+  resultId: string;
+  sessionId?: string;
+  athleteId?: string;
+  testId?: string;
+  requestedById: string;
+  requestedByName: string;
+  requestedAt: string;
+  reason: string;
+  proposedFinalValue?: number;
+  proposedTrials?: ResultTrial[];
+  proposedNotTestedReason?: NotTestedReason;
+  proposedComment?: string;
+  status: 'Pending' | 'Approved' | 'Rejected';
+  decidedById?: string;
+  decidedByName?: string;
+  decidedAt?: string;
+  decisionReason?: string;
+  createdAt?: string;
+}
+
+export interface ImportBatch {
+  id: string;
+  importedAt: string;
+  importedById: string;
+  importedByName: string;
+  fileName: string;
+  resultIds: string[];
+  rowCount?: number;
+  undone?: boolean;
+  undoneReason?: string;
+  undoneAt?: string;
+  undoneByName?: string;
+}
+

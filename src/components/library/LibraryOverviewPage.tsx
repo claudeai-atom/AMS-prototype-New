@@ -1,9 +1,11 @@
 import {
   ArrowRight,
+  CalendarClock,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   ClipboardCheck,
+  ClipboardList,
   FileText,
   Layers,
   Play,
@@ -16,6 +18,9 @@ import {
   canApproveBenchmarks,
   canCreateLibraryAssets,
   canManageLibrarySettings,
+  canManageRounds,
+  canPublishRound,
+  canRecordTestResult,
   isTestUsableInRoundOrBattery,
 } from '../../lib/libraryRules';
 import { useAmsStore } from '../../store/useAmsStore';
@@ -93,8 +98,14 @@ export function LibraryOverviewPage() {
     libraryBatteries,
     libraryBenchmarks,
     librarySettings,
+    testingRounds,
+    testResults,
+    sessions,
+    lateEntryRequests,
+    correctionRequests,
     libraryReturnTarget,
     openLibrarySection,
+    openLibraryResults,
     setLibraryRouteFilters,
     setLibraryBuilderContext,
     setNav,
@@ -152,11 +163,22 @@ export function LibraryOverviewPage() {
     librarySettings.checklistDoneIds.includes(s.id)
   ).length;
 
+  const openRoundsCount = testingRounds.filter((r) => r.state === 'Open').length;
+  const sessionsWithTestsCount = sessions.filter(
+    (s) => s.explicitState !== 'Cancelled' && (s.sessionTests?.length ?? 0) > 0
+  ).length;
+  const readyToPublishCount = testResults.filter(
+    (r) => r.state === 'Submitted' || (r.state === 'Draft' && Boolean(r.isHeld))
+  ).length;
+  const pendingRequestsCount =
+    lateEntryRequests.filter((r) => r.status === 'Pending').length +
+    correctionRequests.filter((r) => r.status === 'Pending').length;
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="Sports Science Library"
-        subtitle="Stage 1 · Set up tests, test batteries, benchmarks, and library standards (Demo data)."
+        subtitle="Set up tests, batteries, benchmarks, testing rounds, and test results (Demo data)."
         backLabel={libraryReturnTarget?.label}
         onBack={
           libraryReturnTarget
@@ -281,6 +303,74 @@ export function LibraryOverviewPage() {
             </div>
           </button>
         )}
+      </div>
+
+      {/* Stage 2 Operational Queues: Testing Rounds & Results */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <button
+          type="button"
+          onClick={() => openLibrarySection('library-rounds')}
+          className="rounded-xl border border-slate-200 bg-white p-4 text-left hover:border-indigo-300 transition-colors dark:border-slate-800 dark:bg-slate-900 dark:hover:border-indigo-700 cursor-pointer"
+        >
+          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+            <span>Open Testing Rounds</span>
+            <CalendarClock className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+          </div>
+          <div className="mt-2 font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+            {openRoundsCount}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+            {canManageRounds(activeRole)
+              ? 'Manage rounds, progress grid, and excused athletes'
+              : 'View round windows and athlete completion progress'}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => openLibraryResults({ tab: 'to-record', entryMode: 'list' })}
+          className="rounded-xl border border-slate-200 bg-white p-4 text-left hover:border-indigo-300 transition-colors dark:border-slate-800 dark:bg-slate-900 dark:hover:border-indigo-700 cursor-pointer"
+        >
+          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+            <span>Sessions with Tests (To record)</span>
+            <ClipboardList className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+          </div>
+          <div className="mt-2 font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+            {sessionsWithTestsCount}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+            {canRecordTestResult(activeRole)
+              ? 'Record results, upload spreadsheets, or submit drafts'
+              : 'Review testing sessions and submitted records'}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() =>
+            openLibraryResults({
+              tab: canPublishRound(activeRole) && readyToPublishCount > 0 ? 'to-publish' : 'all',
+              entryMode: 'list',
+            })
+          }
+          className="rounded-xl border border-slate-200 bg-white p-4 text-left hover:border-indigo-300 transition-colors dark:border-slate-800 dark:bg-slate-900 dark:hover:border-indigo-700 cursor-pointer"
+        >
+          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+            <span>Ready to Publish / Requests</span>
+            <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+          </div>
+          <div className="mt-2 font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+            {readyToPublishCount}
+            {isAdmin && pendingRequestsCount > 0 ? (
+              <span className="ml-2 text-sm font-medium text-amber-700 dark:text-amber-300">
+                · {pendingRequestsCount} pending
+              </span>
+            ) : null}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+            Submitted/unusual results awaiting review, plus published history
+          </div>
+        </button>
       </div>
 
       {/* Collapsible Admin Setup Checklist */}

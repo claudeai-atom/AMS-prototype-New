@@ -1,7 +1,10 @@
 import {
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   Ban,
   CheckCircle2,
+  ClipboardList,
   FileWarning,
   Gauge,
   Lock,
@@ -19,6 +22,14 @@ import {
   computeEffectiveAthleteState,
   getReportPermissions,
 } from '../../lib/caseRules';
+import {
+  canRecordTestResult,
+  canViewLibrary,
+  findMatchingRoundsForSessionTest,
+  getEffectiveSessionTestRoundId,
+  isResultCompleteForSubmission,
+  isTestUsableInRoundOrBattery,
+} from '../../lib/libraryRules';
 import { computeAttendanceMetrics } from '../../lib/monitoring';
 import {
   canAddSubstitute,
@@ -46,6 +57,7 @@ import { showActionToast, showErrorToast } from '../../lib/toast';
 import { deriveSessionLifecycle, formatDurationMins, formatShortDate, parseClock } from '../../lib/utils';
 import { useAmsStore } from '../../store/useAmsStore';
 import type { Athlete, AttendanceStatus, NotConductedReason, Role } from '../../types/ams';
+import { ConfirmDialog } from '../library/LibraryPrimitives';
 import { MarkAvailabilityModal } from '../shared/MarkAvailabilityModal';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../ui/card';
@@ -89,12 +101,17 @@ export function SessionDetailPage() {
     athletes,
     cases,
     programmes,
+    libraryTests,
+    libraryBatteries,
+    testingRounds,
+    testResults,
     demoClock,
     activeRole,
     activeUserId,
     setNav,
     openSessionLoad,
     openAthleteProfile,
+    openLibraryResults,
     markAttendance,
     markAllPresent,
     setSessionNotConducted,
@@ -109,6 +126,11 @@ export function SessionDetailPage() {
     updatePresentAttributes,
     toggleSessionCollectLoad,
     clearOtherUnfit,
+    updateSessionTests,
+    addSessionTest,
+    addSessionBattery,
+    fillSessionTestsFromRound,
+    setSessionTestRoundLink,
   } = useAmsStore();
 
   const session = sessions.find((s) => s.id === selectedSessionId);
@@ -168,6 +190,12 @@ export function SessionDetailPage() {
     late: boolean;
     leftEarly: boolean;
     note: string;
+  } | null>(null);
+
+  const [removeRoundLinkTarget, setRemoveRoundLinkTarget] = useState<{
+    configId: string;
+    testName: string;
+    roundName: string;
   } | null>(null);
 
   const [notesDraft, setNotesDraft] = useState(session?.notes ?? '');
@@ -663,6 +691,320 @@ export function SessionDetailPage() {
                   </Button>
                 )}
             </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Tests Card (Performance assessment only — hidden for private/rehab sessions) */}
+      {!isAthlete && !isPriv && !isRehab && canViewLibrary(activeRole) && (
+        <Card>
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <CardTitle className="flex items-center gap-2">
+                <ClipboardList className="h-4 w-4 text-indigo-600" />
+                <span>Tests ({session.sessionTests?.length ?? 0})</span>
+              </CardTitle>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                For performance assessment only, not rehab or return-to-play testing.
+              </p>
+            </div>
+
+            {canRecordTestResult(activeRole) &&
+              (session.sessionTests?.length ?? 0) > 0 &&
+              session.explicitState !== 'Cancelled' &&
+              session.outcome !== 'Not Conducted' && (
+                <Button
+                  size="sm"
+                  onClick={() =>
+                    openLibraryResults({
+                      tab: 'to-record',
+                      sessionId: session.id,
+                      testId: session.sessionTests?.[0]?.testId,
+                      entryMode: 'entry',
+                    })
+                  }
+                >
+                  <ClipboardList className="h-3.5 w-3.5" />
+                  Record results
+                </Button>
+              )}
+          </CardHeader>
+
+          <CardContent className="space-y-3 text-xs">
+            {session.explicitState !== 'Cancelled' && session.outcome !== 'Not Conducted' && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <select
+                  aria-label="Add Ready test to session"
+                  value=""
+                  onChange={(e) => {
+                    const tid = e.target.value;
+                    if (!tid) return;
+                    const res = addSessionTest(session.id, tid);
+                    if (!res.ok) {
+                      showErrorToast(res.error ?? 'Could not add test');
+                      return;
+                    }
+                    showActionToast('Test added to session');
+                  }}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                >
+                  <option value="">+ Add test (Ready)...</option>
+                  {libraryTests
+                    .filter(
+                      (t) =>
+                        isTestUsableInRoundOrBattery(t) &&
+                        !(session.sessionTests ?? []).some((st) => st.testId === t.id)
+                    )
+                    .map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} ({t.unit || 'rating'})
+                      </option>
+                    ))}
+                </select>
+
+                <select
+                  aria-label="Add Ready battery to session"
+                  value=""
+                  onChange={(e) => {
+                    const bid = e.target.value;
+                    if (!bid) return;
+                    const res = addSessionBattery(session.id, bid);
+                    if (!res.ok) {
+                      showErrorToast(res.error ?? 'Could not add battery');
+                      return;
+                    }
+                    showActionToast('Battery tests added to session');
+                  }}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                >
+                  <option value="">+ Add battery...</option>
+                  {libraryBatteries
+                    .filter((b) => b.state === 'Ready')
+                    .map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name} ({b.tests.length})
+                      </option>
+                    ))}
+                </select>
+
+                <select
+                  aria-label="Fill from round"
+                  value=""
+                  onChange={(e) => {
+                    const rid = e.target.value;
+                    if (!rid) return;
+                    const res = fillSessionTestsFromRound(session.id, rid);
+                    if (!res.ok) {
+                      showErrorToast(res.error ?? 'Could not fill from round');
+                      return;
+                    }
+                    showActionToast(
+                      `Added ${res.addedCount ?? 0} test(s) from round`
+                    );
+                  }}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                >
+                  <option value="">Fill from round...</option>
+                  {testingRounds
+                    .filter((r) => r.state !== 'Closed')
+                    .map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name} ({r.startDate} to {r.endDate})
+                      </option>
+                    ))}
+                </select>
+              </div>
+            )}
+
+            {(!session.sessionTests || session.sessionTests.length === 0) ? (
+              <div className="rounded-lg border border-dashed border-slate-200 px-4 py-4 text-center text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                No tests attached yet. Add a Ready test, a Ready battery, or choose &quot;Fill from round&quot;.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100 rounded-lg border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
+                {session.sessionTests.map((st, idx) => {
+                  const test = libraryTests.find((t) => t.id === st.testId);
+                  const matchingRounds = test
+                    ? findMatchingRoundsForSessionTest(session, test, testingRounds)
+                    : [];
+                  const effectiveRoundId = getEffectiveSessionTestRoundId(
+                    st,
+                    session,
+                    test,
+                    testingRounds
+                  );
+                  const linkedRound = testingRounds.find((r) => r.id === effectiveRoundId);
+
+                  const totalAth = session.athleteIds.length;
+                  let doneCount = 0;
+                  if (test) {
+                    for (const aid of session.athleteIds) {
+                      const recRes = testResults.find(
+                        (r) =>
+                          r.sessionId === session.id &&
+                          r.testId === test.id &&
+                          r.athleteId === aid &&
+                          !r.supersededById &&
+                          r.state !== 'Void' &&
+                          r.state !== 'Removed'
+                      );
+                      if (isResultCompleteForSubmission(recRes, test)) doneCount++;
+                    }
+                  }
+
+                  return (
+                    <div
+                      key={st.id}
+                      className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-[11px] text-slate-400">#{idx + 1}</span>
+                          <span className="font-semibold text-slate-900 dark:text-slate-100">
+                            {test?.name ?? st.testId}
+                          </span>
+                          <span className="font-mono text-[11px] tabular-nums text-slate-500">
+                            {doneCount} of {totalAth} done
+                          </span>
+                          {linkedRound && (
+                            <span className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300">
+                              Counts towards: {linkedRound.name}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {matchingRounds.length > 0 && (
+                          <select
+                            aria-label={`Counts towards round for ${test?.name ?? st.testId}`}
+                            value={effectiveRoundId ?? ''}
+                            onChange={(e) => {
+                              const nextRid = e.target.value;
+                              if (!nextRid && linkedRound) {
+                                setRemoveRoundLinkTarget({
+                                  configId: st.id,
+                                  testName: test?.name ?? st.testId,
+                                  roundName: linkedRound.name,
+                                });
+                                return;
+                              }
+                              const res = setSessionTestRoundLink(
+                                session.id,
+                                st.id,
+                                nextRid || undefined
+                              );
+                              if (!res.ok) {
+                                showErrorToast(res.error ?? 'Could not update round link');
+                                return;
+                              }
+                              showActionToast('Round link updated');
+                            }}
+                            className="rounded border border-slate-200 bg-white px-2 py-1 text-[11px] dark:border-slate-700 dark:bg-slate-800"
+                          >
+                            <option value="">Not linked</option>
+                            {matchingRounds.map((r) => (
+                              <option key={r.id} value={r.id}>
+                                {r.name}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+
+                        {linkedRound && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 px-2 text-[11px] text-slate-500"
+                            onClick={() =>
+                              setRemoveRoundLinkTarget({
+                                configId: st.id,
+                                testName: test?.name ?? st.testId,
+                                roundName: linkedRound.name,
+                              })
+                            }
+                          >
+                            Unlink
+                          </Button>
+                        )}
+
+                        {canRecordTestResult(activeRole) &&
+                          session.explicitState !== 'Cancelled' &&
+                          session.outcome !== 'Not Conducted' && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="h-7 px-2 text-[11px]"
+                              onClick={() =>
+                                openLibraryResults({
+                                  tab: 'to-record',
+                                  sessionId: session.id,
+                                  testId: st.testId,
+                                  entryMode: 'entry',
+                                })
+                              }
+                            >
+                              Record
+                            </Button>
+                          )}
+
+                        {session.explicitState !== 'Cancelled' &&
+                          session.outcome !== 'Not Conducted' && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={idx === 0}
+                                onClick={() => {
+                                  const arr = [...(session.sessionTests ?? [])];
+                                  [arr[idx - 1], arr[idx]] = [arr[idx], arr[idx - 1]];
+                                  updateSessionTests(session.id, arr, 'Reordered session tests');
+                                }}
+                                className="rounded p-1 text-slate-500 hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
+                                aria-label="Move test up"
+                              >
+                                <ArrowUp className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx === (session.sessionTests?.length ?? 1) - 1}
+                                onClick={() => {
+                                  const arr = [...(session.sessionTests ?? [])];
+                                  [arr[idx], arr[idx + 1]] = [arr[idx + 1], arr[idx]];
+                                  updateSessionTests(session.id, arr, 'Reordered session tests');
+                                }}
+                                className="rounded p-1 text-slate-500 hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
+                                aria-label="Move test down"
+                              >
+                                <ArrowDown className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const next = (session.sessionTests ?? []).filter(
+                                    (x) => x.id !== st.id
+                                  );
+                                  updateSessionTests(
+                                    session.id,
+                                    next,
+                                    `Removed ${test?.name ?? st.testId}`
+                                  );
+                                  showActionToast('Test removed from session');
+                                }}
+                                className="rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                aria-label="Remove test from session"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </>
+                          )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </CardContent>
         </Card>
       )}
@@ -1558,6 +1900,33 @@ export function SessionDetailPage() {
         athlete={markAth}
         sessionContext={session}
         onClose={() => setMarkAth(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(removeRoundLinkTarget)}
+        onOpenChange={(o) => {
+          if (!o) setRemoveRoundLinkTarget(null);
+        }}
+        title={`Remove link to "${removeRoundLinkTarget?.roundName ?? ''}"?`}
+        description={`Removing the round link for "${removeRoundLinkTarget?.testName ?? ''}" stops unpublished results from counting towards this round.`}
+        confirmLabel="Remove link"
+        reasonRequired
+        reasonLabel="Reason (required)"
+        onConfirm={(reason) => {
+          if (!removeRoundLinkTarget) return;
+          const res = setSessionTestRoundLink(
+            session.id,
+            removeRoundLinkTarget.configId,
+            undefined,
+            reason
+          );
+          if (!res.ok) {
+            showErrorToast(res.error ?? 'Could not remove link');
+            return;
+          }
+          showActionToast('Round link removed');
+          setRemoveRoundLinkTarget(null);
+        }}
       />
     </div>
   );

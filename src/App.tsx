@@ -9,6 +9,8 @@ import { BatteriesLibraryPage } from './components/library/BatteriesLibraryPage'
 import { BenchmarksLibraryPage } from './components/library/BenchmarksLibraryPage';
 import { LibraryOverviewPage } from './components/library/LibraryOverviewPage';
 import { LibrarySettingsPage } from './components/library/LibrarySettingsPage';
+import { ResultsWorkspacePage } from './components/library/ResultsWorkspacePage';
+import { TestingRoundsPage } from './components/library/TestingRoundsPage';
 import { TestsLibraryPage } from './components/library/TestsLibraryPage';
 import { TeamManagerDashboard } from './components/manager/TeamManagerDashboard';
 import { ClinicalWorkspace } from './components/medical/ClinicalWorkspace';
@@ -138,6 +140,8 @@ function ViewRouter() {
     if (activeNav === 'library-tests') return <TestsLibraryPage />;
     if (activeNav === 'library-batteries') return <BatteriesLibraryPage />;
     if (activeNav === 'library-benchmarks') return <BenchmarksLibraryPage />;
+    if (activeNav === 'library-rounds') return <TestingRoundsPage />;
+    if (activeNav === 'library-results') return <ResultsWorkspacePage />;
     if (activeNav === 'library-settings') {
       if (!canManageLibrarySettings(activeRole)) {
         return <AccessDeniedView resourceName="Library Settings" requiredRoles="Admin" />;

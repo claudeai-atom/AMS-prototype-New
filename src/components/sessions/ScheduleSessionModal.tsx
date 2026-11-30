@@ -1,5 +1,19 @@
-import { AlertCircle, AlertTriangle, Info, Lock, ShieldAlert } from 'lucide-react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  Info,
+  Lock,
+  ShieldAlert,
+  Trash2,
+} from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import {
+  findMatchingRoundsForSessionTest,
+  isTestUsableInRoundOrBattery,
+  resolveAutoRoundLink,
+} from '../../lib/libraryRules';
 import {
   canAddSessionToProgramme,
   canViewSessionDetails,
@@ -26,7 +40,13 @@ import {
   timeToMinutes,
 } from '../../lib/utils';
 import { useAmsStore } from '../../store/useAmsStore';
-import type { Role, SessionType, TrainingSession, UserPerson } from '../../types/ams';
+import type {
+  Role,
+  SessionTestConfig,
+  SessionType,
+  TrainingSession,
+  UserPerson,
+} from '../../types/ams';
 import { Button } from '../ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../ui/dialog';
 
@@ -192,6 +212,9 @@ export function ScheduleSessionModal({
     sessions,
     athletes,
     settings,
+    libraryTests,
+    libraryBatteries,
+    testingRounds,
     scheduleSession,
     editSession,
     rescheduleSession,
@@ -300,6 +323,9 @@ export function ScheduleSessionModal({
   const [plannedEffort, setPlannedEffort] = useState<string>(
     editTarget?.plannedEffort ? String(editTarget.plannedEffort) : ''
   );
+  const [sessionTests, setSessionTests] = useState<SessionTestConfig[]>(
+    editTarget?.sessionTests ?? []
+  );
 
   // Sync collectLoad when session type changes
   const handleTypeChange = (nextType: SessionType) => {
@@ -308,6 +334,9 @@ export function ScheduleSessionModal({
     setCollectLoad(nextDefault);
     if (!isLoadCollectionAllowed(nextType) || !nextDefault) {
       setPlannedEffort('');
+    }
+    if (nextType === 'Psychology') {
+      setSessionTests([]);
     }
   };
 
@@ -494,6 +523,11 @@ export function ScheduleSessionModal({
     const parsedEffort =
       effectiveCollectLoad && canPlanLoad && plannedEffort ? Number(plannedEffort) : undefined;
 
+    const normalizedSessionTests =
+      !isPriv && !isRehabSpec
+        ? sessionTests.map((st, idx) => ({ ...st, order: idx }))
+        : [];
+
     if (rescheduleTarget) {
       rescheduleSession(
         rescheduleTarget.session.id,
@@ -520,6 +554,7 @@ export function ScheduleSessionModal({
           notes,
           collectLoad: effectiveCollectLoad,
           plannedEffort: effectiveCollectLoad ? (parsedEffort ?? null) : null,
+          sessionTests: normalizedSessionTests,
         },
         editReason.trim()
       );
@@ -542,6 +577,7 @@ export function ScheduleSessionModal({
         plannedEffort: parsedEffort,
         recurringWeeks: isRecurring ? recurringWeeks : 1,
         reconstructedReason: isBackdated ? reconstructedReason.trim() : undefined,
+        sessionTests: normalizedSessionTests,
       });
       showActionToast(
         isRecurring
@@ -815,6 +851,284 @@ export function ScheduleSessionModal({
                       </div>
                     )}
                   </div>
+
+                  {/* Session Tests (performance assessment only — hidden for private/rehab sessions) */}
+                  {!isPriv && !isRehabSpec && (
+                    <div className="sm:col-span-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2.5 dark:border-slate-800 dark:bg-slate-800/40">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                          Session tests ({sessionTests.length})
+                        </span>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                          For performance assessment only, not rehab or return-to-play testing.
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <select
+                          aria-label="Add Ready test"
+                          value=""
+                          onChange={(e) => {
+                            const tid = e.target.value;
+                            if (!tid) return;
+                            const test = libraryTests.find((t) => t.id === tid);
+                            if (!test || sessionTests.some((st) => st.testId === tid)) return;
+                            const pseudoSession = {
+                              id: editTarget?.id ?? 'draft-session',
+                              date,
+                              athleteIds: selectedAthleteIds,
+                            } as TrainingSession;
+                            const autoLink = resolveAutoRoundLink(
+                              pseudoSession,
+                              test,
+                              testingRounds
+                            );
+                            setSessionTests((prev) => [
+                              ...prev,
+                              {
+                                id: `st-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                                testId: tid,
+                                order: prev.length,
+                                roundLink: autoLink,
+                              },
+                            ]);
+                          }}
+                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+                        >
+                          <option value="">+ Add test (Ready)...</option>
+                          {libraryTests
+                            .filter(
+                              (t) =>
+                                isTestUsableInRoundOrBattery(t) &&
+                                !sessionTests.some((st) => st.testId === t.id)
+                            )
+                            .map((t) => (
+                              <option key={t.id} value={t.id}>
+                                {t.name} ({t.unit || 'rating'})
+                              </option>
+                            ))}
+                        </select>
+
+                        <select
+                          aria-label="Add Ready battery"
+                          value=""
+                          onChange={(e) => {
+                            const bid = e.target.value;
+                            if (!bid) return;
+                            const bat = libraryBatteries.find((b) => b.id === bid);
+                            if (!bat) return;
+                            const pseudoSession = {
+                              id: editTarget?.id ?? 'draft-session',
+                              date,
+                              athleteIds: selectedAthleteIds,
+                            } as TrainingSession;
+                            setSessionTests((prev) => {
+                              const existing = new Set(prev.map((x) => x.testId));
+                              const additions: SessionTestConfig[] = [];
+                              for (const item of bat.tests) {
+                                if (existing.has(item.testId)) continue;
+                                const test = libraryTests.find((t) => t.id === item.testId);
+                                if (!test || !isTestUsableInRoundOrBattery(test)) continue;
+                                existing.add(item.testId);
+                                additions.push({
+                                  id: `st-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                                  testId: item.testId,
+                                  batteryId: bat.id,
+                                  order: prev.length + additions.length,
+                                  roundLink: resolveAutoRoundLink(
+                                    pseudoSession,
+                                    test,
+                                    testingRounds
+                                  ),
+                                });
+                              }
+                              return [...prev, ...additions];
+                            });
+                          }}
+                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+                        >
+                          <option value="">+ Add battery...</option>
+                          {libraryBatteries
+                            .filter((b) => b.state === 'Ready')
+                            .map((b) => (
+                              <option key={b.id} value={b.id}>
+                                {b.name} ({b.tests.length})
+                              </option>
+                            ))}
+                        </select>
+
+                        <select
+                          aria-label="Fill from round"
+                          value=""
+                          onChange={(e) => {
+                            const rid = e.target.value;
+                            if (!rid) return;
+                            const rnd = testingRounds.find((r) => r.id === rid);
+                            if (!rnd) return;
+                            setSessionTests((prev) => {
+                              const byTest = new Map<string, SessionTestConfig>();
+                              prev.forEach((st) => byTest.set(st.testId, st));
+                              for (const tid of rnd.testIds) {
+                                const test = libraryTests.find((t) => t.id === tid);
+                                if (!test || !isTestUsableInRoundOrBattery(test)) continue;
+                                if (!byTest.has(tid)) {
+                                  byTest.set(tid, {
+                                    id: `st-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                                    testId: tid,
+                                    order: byTest.size,
+                                    roundLink: { roundId: rnd.id },
+                                  });
+                                } else {
+                                  const existingCfg = byTest.get(tid)!;
+                                  if (!existingCfg.roundLink?.roundId && !existingCfg.roundLink?.removed) {
+                                    byTest.set(tid, {
+                                      ...existingCfg,
+                                      roundLink: { roundId: rnd.id },
+                                    });
+                                  }
+                                }
+                              }
+                              return Array.from(byTest.values()).map((st, idx) => ({
+                                ...st,
+                                order: idx,
+                              }));
+                            });
+                          }}
+                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+                        >
+                          <option value="">Fill from round...</option>
+                          {testingRounds
+                            .filter((r) => r.state !== 'Closed')
+                            .map((r) => (
+                              <option key={r.id} value={r.id}>
+                                {r.name} ({r.startDate} to {r.endDate})
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+
+                      {sessionTests.length > 0 && (
+                        <div className="space-y-1.5">
+                          {sessionTests.map((st, idx) => {
+                            const test = libraryTests.find((t) => t.id === st.testId);
+                            const pseudoSession = {
+                              id: editTarget?.id ?? 'draft-session',
+                              date,
+                              athleteIds: selectedAthleteIds,
+                            } as TrainingSession;
+                            const matchingRounds = test
+                              ? findMatchingRoundsForSessionTest(
+                                  pseudoSession,
+                                  test,
+                                  testingRounds
+                                )
+                              : [];
+                            const autoResolved =
+                              test && !st.roundLink?.removed && !st.roundLink?.roundId
+                                ? resolveAutoRoundLink(pseudoSession, test, testingRounds)
+                                : undefined;
+                            const effectiveRoundId = st.roundLink?.removed
+                              ? undefined
+                              : st.roundLink?.roundId ?? autoResolved?.roundId;
+                            const linkedRound = testingRounds.find(
+                              (r) => r.id === effectiveRoundId
+                            );
+                            return (
+                              <div
+                                key={st.id}
+                                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+                              >
+                                <div className="min-w-0 flex items-center gap-2">
+                                  <span className="font-mono text-[11px] text-slate-400">
+                                    #{idx + 1}
+                                  </span>
+                                  <span className="font-medium text-slate-900 dark:text-slate-100 truncate">
+                                    {test?.name ?? st.testId}
+                                  </span>
+                                  {linkedRound && (
+                                    <span className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300">
+                                      Counts towards: {linkedRound.name}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-1">
+                                  {matchingRounds.length > 0 && (
+                                    <select
+                                      aria-label={`Round link for ${test?.name ?? st.testId}`}
+                                      value={effectiveRoundId ?? ''}
+                                      onChange={(e) => {
+                                        const nextRid = e.target.value;
+                                        setSessionTests((prev) =>
+                                          prev.map((x) =>
+                                            x.id === st.id
+                                              ? {
+                                                  ...x,
+                                                  roundLink: nextRid
+                                                    ? { roundId: nextRid }
+                                                    : { removed: true, removedReason: 'Unlinked in modal' },
+                                                }
+                                              : x
+                                          )
+                                        );
+                                      }}
+                                      className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] dark:border-slate-700 dark:bg-slate-800"
+                                    >
+                                      <option value="">Not linked</option>
+                                      {matchingRounds.map((r) => (
+                                        <option key={r.id} value={r.id}>
+                                          {r.name}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  )}
+                                  <button
+                                    type="button"
+                                    disabled={idx === 0}
+                                    onClick={() =>
+                                      setSessionTests((prev) => {
+                                        const arr = [...prev];
+                                        [arr[idx - 1], arr[idx]] = [arr[idx], arr[idx - 1]];
+                                        return arr;
+                                      })
+                                    }
+                                    className="rounded p-1 text-slate-500 hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
+                                    aria-label="Move test up"
+                                  >
+                                    <ArrowUp className="h-3 w-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={idx === sessionTests.length - 1}
+                                    onClick={() =>
+                                      setSessionTests((prev) => {
+                                        const arr = [...prev];
+                                        [arr[idx], arr[idx + 1]] = [arr[idx + 1], arr[idx]];
+                                        return arr;
+                                      })
+                                    }
+                                    className="rounded p-1 text-slate-500 hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
+                                    aria-label="Move test down"
+                                  >
+                                    <ArrowDown className="h-3 w-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setSessionTests((prev) => prev.filter((x) => x.id !== st.id))
+                                    }
+                                    className="rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                    aria-label="Remove test"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* Eligible Supervisors */}
                   <div className="sm:col-span-2 space-y-1.5">

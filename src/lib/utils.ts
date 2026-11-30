@@ -84,6 +84,10 @@ export function formatDateCompact(dateStr: string): string {
   });
 }
 
+export function formatDate(dateStr: string): string {
+  return formatShortDate(dateStr);
+}
+
 export function deriveSessionLifecycle(
   session: TrainingSession,
   demoClock: string

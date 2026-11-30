@@ -147,6 +147,8 @@ const NAV_TITLES: Record<NavSection, string> = {
   'library-tests': 'Tests',
   'library-batteries': 'Test Batteries',
   'library-benchmarks': 'Benchmarks',
+  'library-rounds': 'Testing Rounds',
+  'library-results': 'Results',
   'library-settings': 'Library Settings',
   'access-denied': 'Access Denied',
 };
@@ -177,6 +179,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     markAllNotificationsRead,
     simulateEvent,
     setSimulatedViewState,
+    triggerFailNextResultSave,
   } = useAmsStore();
 
   const activeUser = users.find((u) => u.id === activeUserId)!;
@@ -190,6 +193,8 @@ export function AppShell({ children }: { children: ReactNode }) {
       | 'library-tests'
       | 'library-batteries'
       | 'library-benchmarks'
+      | 'library-rounds'
+      | 'library-results'
       | 'library-settings';
     label: string;
   }> = [
@@ -197,6 +202,8 @@ export function AppShell({ children }: { children: ReactNode }) {
     { id: 'library-tests', label: 'Tests' },
     { id: 'library-batteries', label: 'Test Batteries' },
     { id: 'library-benchmarks', label: 'Benchmarks' },
+    { id: 'library-rounds', label: 'Testing Rounds' },
+    { id: 'library-results', label: 'Results' },
     ...(showLibrarySettings ? [{ id: 'library-settings' as const, label: 'Settings' }] : []),
   ];
   const { date: clockDate, time: clockTime } = parseClock(demoClock);
@@ -599,6 +606,20 @@ export function AppShell({ children }: { children: ReactNode }) {
                       onClick={() => showActionToast(simulateEvent('load-spike'), false)}
                     >
                       Load spike
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-8 text-[11px] justify-start px-2"
+                      onClick={() => {
+                        triggerFailNextResultSave();
+                        showActionToast(
+                          'Next result save will fail (retry preserves unsaved data)',
+                          false
+                        );
+                      }}
+                    >
+                      Simulate failed result save
                     </Button>
                   </div>
                 </div>

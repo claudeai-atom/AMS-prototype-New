@@ -1,8 +1,15 @@
+import { addDays } from '../lib/utils';
 import type {
+  Athlete,
+  ImportBatch,
+  LateEntryRequest,
   LibraryBattery,
   LibraryBenchmark,
   LibrarySettings,
   LibraryTest,
+  PostWindowCorrectionRequest,
+  TestingRound,
+  TestResult,
 } from '../types/ams';
 
 const SEED_TS = '2026-11-20T09:00';
@@ -12,9 +19,17 @@ export interface LibrarySeedData {
   libraryBatteries: LibraryBattery[];
   libraryBenchmarks: LibraryBenchmark[];
   librarySettings: LibrarySettings;
+  testingRounds: TestingRound[];
+  testResults: TestResult[];
+  lateEntryRequests: LateEntryRequest[];
+  correctionRequests: PostWindowCorrectionRequest[];
+  importBatches: ImportBatch[];
 }
 
-export function createLibrarySeedData(): LibrarySeedData {
+export function createLibrarySeedData(
+  athletes: Athlete[] = [],
+  todayDate = '2026-11-24'
+): LibrarySeedData {
   // 1. 15 Built-in tests ("Content not yet written" for instructions)
   const builtInSpecs: Array<{
     id: string;
@@ -759,6 +774,47 @@ export function createLibrarySeedData(): LibrarySeedData {
       updatedAt: '2026-11-20T11:00',
       audit: [],
     },
+    {
+      id: 'test-org-bodymass',
+      name: 'Body Mass (Scale)',
+      origin: 'Custom',
+      isTemplate: false,
+      copiedFromId: 'bi-mass',
+      copiedFromName: 'Body Mass',
+      type: 'Body measure',
+      quality: 'Body mass',
+      domain: 'Body composition',
+      sports: ['Football', 'Badminton', 'Athletics', 'Weightlifting'],
+      unit: 'kg',
+      direction: 'No direction',
+      validMin: 30,
+      validMax: 160,
+      decimals: 1,
+      attempts: 1,
+      countingRule: 'Last',
+      bodyMeasureMethod: 'Stadiometer / Scale',
+      instructions:
+        'Morning post-void weigh-in in light training attire on calibrated digital scale.',
+      equipment: 'Calibrated Seca floor scale',
+      extraMeasures: [],
+      sides: 'None',
+      calculationType: 'None',
+      state: 'Ready',
+      enabled: true,
+      collaboratorIds: ['user-nutri'],
+      validatorId: 'user-anil',
+      validatedById: 'user-anil',
+      validatedByName: 'Anil Verma',
+      validatedAt: '2026-11-18T08:30',
+      selfValidated: false,
+      hasResults: true,
+      version: 1,
+      createdById: 'user-nutri',
+      createdByName: 'Nandini Iyer',
+      createdAt: '2026-11-15T08:00',
+      updatedAt: '2026-11-18T08:30',
+      audit: [],
+    },
     // Draft test awaiting validation (action item for Admin / validator)
     {
       id: 'test-org-draft-agility',
@@ -1254,6 +1310,7 @@ export function createLibrarySeedData(): LibrarySeedData {
         testId: 'test-org-cmj',
         minLimit: 18,
         maxLimit: 75,
+        maxDelta: 10,
         updatedByName: 'Anil Verma',
         updatedAt: '2026-11-18T11:45',
       },
@@ -1261,6 +1318,7 @@ export function createLibrarySeedData(): LibrarySeedData {
         testId: 'test-org-50m',
         minLimit: 5.0,
         maxLimit: 10.5,
+        maxDelta: 0.8,
         updatedByName: 'Anil Verma',
         updatedAt: '2026-11-18T12:15',
       },
@@ -1301,10 +1359,533 @@ export function createLibrarySeedData(): LibrarySeedData {
     checklistDoneIds: ['chk-age-groups', 'chk-builtins'],
   };
 
+  // ==========================================
+  // 6. Stage 2 Seed Data: Testing Rounds, Results, Requests & Import Batch
+  // ==========================================
+  const active24 = athletes.filter((a) => a.status !== 'Deactivated').slice(0, 24);
+  const active24Ids = active24.map((a) => a.id);
+
+  const octDate = addDays(todayDate, -14);
+  const bodyMassDate = addDays(todayDate, -4);
+  const importDate = addDays(todayDate, -20);
+  const yestDate = addDays(todayDate, -1);
+
+  const testingRounds: TestingRound[] = [
+    {
+      id: 'round-nov-baseline',
+      name: 'November Centre Baseline (Demo data)',
+      purpose: 'Baseline',
+      isBaseline: true,
+      state: 'Open',
+      startDate: addDays(todayDate, -5),
+      endDate: addDays(todayDate, 5),
+      leadId: 'user-analyst',
+      leadName: 'Siddharth Kulkarni',
+      athleteIds: active24Ids,
+      testIds: ['test-org-cmj', 'test-org-sit-reach', 'test-org-50m', 'test-org-bodymass'],
+      excused: {
+        'ath-aarav::test-org-50m': 'Return plan Stage 2 — no maximal sprint',
+        'ath-aditya::test-org-cmj': 'Away on external university schedule',
+      },
+      createdById: 'user-anil',
+      createdByName: 'Anil Verma',
+      createdAt: `${addDays(todayDate, -7)}T09:00`,
+      updatedAt: `${addDays(todayDate, -5)}T10:00`,
+      audit: [],
+    },
+    {
+      id: 'round-oct-base',
+      name: 'October Autumn Baseline (Demo data)',
+      purpose: 'Baseline',
+      isBaseline: true,
+      state: 'Closed',
+      startDate: addDays(todayDate, -25),
+      endDate: addDays(todayDate, -12),
+      leadId: 'user-analyst',
+      leadName: 'Siddharth Kulkarni',
+      athleteIds: active24Ids,
+      testIds: ['test-org-cmj', 'test-org-50m', 'test-org-bodymass'],
+      excused: {},
+      closedAt: `${addDays(todayDate, -11)}T17:00`,
+      closedById: 'user-anil',
+      closedByName: 'Anil Verma',
+      createdById: 'user-anil',
+      createdByName: 'Anil Verma',
+      createdAt: `${addDays(todayDate, -27)}T09:00`,
+      updatedAt: `${addDays(todayDate, -11)}T17:00`,
+      audit: [],
+    },
+    {
+      id: 'round-dec-camp',
+      name: 'December Pre-Camp Check (Demo data)',
+      purpose: 'Camp check',
+      isBaseline: false,
+      state: 'Draft',
+      startDate: addDays(todayDate, 8),
+      endDate: addDays(todayDate, 14),
+      leadId: 'user-vikram-sc',
+      leadName: 'Vikram Singh',
+      athleteIds: athletes
+        .filter((a) => a.status !== 'Deactivated' && a.rosterId === 'roster-badminton')
+        .map((a) => a.id),
+      testIds: ['test-org-footwork-rating', 'test-org-skinfold'],
+      excused: {},
+      createdById: 'user-vikram-sc',
+      createdByName: 'Vikram Singh',
+      createdAt: `${addDays(todayDate, -2)}T11:30`,
+      updatedAt: `${addDays(todayDate, -2)}T11:30`,
+      audit: [],
+    },
+  ];
+
+  const testResults: TestResult[] = [];
+
+  // A. Body Mass (published within last 30 days for 23 of 24 athletes — intentionally omitting ath-shreya for "Cannot calculate" check)
+  active24.forEach((ath, idx) => {
+    if (ath.id === 'ath-shreya') return;
+    const baseMass = ath.gender === 'Male' ? 68 + (idx % 9) * 1.4 : 55 + (idx % 7) * 1.2;
+    const val = Number(baseMass.toFixed(1));
+    testResults.push({
+      id: `res-bm-${ath.id}`,
+      origin: 'Session',
+      sessionId: 'sess-oct-combine',
+      roundId: 'round-nov-baseline',
+      testId: 'test-org-bodymass',
+      testVersion: 1,
+      athleteId: ath.id,
+      state: 'Published',
+      trials: [{ trialIndex: 1, value: val }],
+      finalValue: val,
+      method: 'Stadiometer / Scale',
+      performedDate: bodyMassDate,
+      performedTime: '07:15',
+      recordedById: 'user-nutri',
+      recordedByName: 'Nandini Iyer',
+      recordedAt: `${bodyMassDate}T08:00`,
+      publishedById: 'user-nutri',
+      publishedByName: 'Nandini Iyer',
+      publishedAt: `${bodyMassDate}T11:00`,
+      sportUsed: ath.mainSport,
+      bodyMassSnapshotKg: val,
+      bodyMassSnapshotNote: `${val} kg (${bodyMassDate})`,
+      audit: [],
+    });
+  });
+
+  // B. October Published CMJ results (for prior-result delta checks, Re-check past results, and Corrected original preservation)
+  const octCmjAthletes = active24.slice(0, 10);
+  octCmjAthletes.forEach((ath, idx) => {
+    const val =
+      ath.id === 'ath-riya'
+        ? 39.8
+        : ath.id === 'ath-dev'
+        ? 45.2
+        : ath.id === 'ath-aarav'
+        ? 37.5
+        : Number((34.5 + idx * 1.3).toFixed(1));
+    if (ath.id === 'ath-dev') {
+      // Corrected pair: original kept with supersededById + corrected Published result
+      testResults.push({
+        id: 'res-oct-corr-orig',
+        origin: 'Session',
+        sessionId: 'sess-oct-combine',
+        roundId: 'round-oct-base',
+        testId: 'test-org-cmj',
+        testVersion: 1,
+        athleteId: ath.id,
+        state: 'Published',
+        trials: [
+          { trialIndex: 1, value: 44.1 },
+          { trialIndex: 2, value: 44.8 },
+          { trialIndex: 3, value: 44.5 },
+        ],
+        finalValue: 44.8,
+        performedDate: octDate,
+        performedTime: '08:15',
+        recordedById: 'user-analyst',
+        recordedByName: 'Siddharth Kulkarni',
+        recordedAt: `${octDate}T09:00`,
+        publishedById: 'user-analyst',
+        publishedByName: 'Siddharth Kulkarni',
+        publishedAt: `${octDate}T14:00`,
+        supersededById: 'res-oct-corr-v2',
+        sportUsed: ath.mainSport,
+        benchmarkIdUsed: 'bm-cmj-main',
+        benchmarkLevel: 'Proficient',
+        audit: [],
+      });
+      testResults.push({
+        id: 'res-oct-corr-v2',
+        origin: 'Session',
+        sessionId: 'sess-oct-combine',
+        roundId: 'round-oct-base',
+        testId: 'test-org-cmj',
+        testVersion: 1,
+        athleteId: ath.id,
+        state: 'Published',
+        trials: [
+          { trialIndex: 1, value: 44.5 },
+          { trialIndex: 2, value: val },
+          { trialIndex: 3, value: 44.9 },
+        ],
+        finalValue: val,
+        performedDate: octDate,
+        performedTime: '08:15',
+        recordedById: 'user-analyst',
+        recordedByName: 'Siddharth Kulkarni',
+        recordedAt: `${octDate}T14:30`,
+        publishedById: 'user-analyst',
+        publishedByName: 'Siddharth Kulkarni',
+        publishedAt: `${octDate}T14:30`,
+        correctedFromId: 'res-oct-corr-orig',
+        correctionReason: 'Force plate zero-offset recalibration',
+        sportUsed: ath.mainSport,
+        benchmarkIdUsed: 'bm-cmj-main',
+        benchmarkLevel: 'Proficient',
+        audit: [],
+      });
+      return;
+    }
+
+    testResults.push({
+      id: `res-oct-cmj-${ath.id}`,
+      origin: 'Session',
+      sessionId: 'sess-oct-combine',
+      roundId: 'round-oct-base',
+      testId: 'test-org-cmj',
+      testVersion: 1,
+      athleteId: ath.id,
+      state: 'Published',
+      trials: [
+        { trialIndex: 1, value: Number((val - 0.8).toFixed(1)) },
+        { trialIndex: 2, value: val },
+        { trialIndex: 3, value: Number((val - 0.3).toFixed(1)) },
+      ],
+      finalValue: val,
+      performedDate: octDate,
+      performedTime: '08:15',
+      recordedById: 'user-analyst',
+      recordedByName: 'Siddharth Kulkarni',
+      recordedAt: `${octDate}T09:00`,
+      publishedById: 'user-analyst',
+      publishedByName: 'Siddharth Kulkarni',
+      publishedAt: `${octDate}T14:00`,
+      sportUsed: ath.mainSport,
+      benchmarkIdUsed: 'bm-cmj-main',
+      benchmarkLevel: val >= 45 ? 'High Performance' : val >= 36 ? 'Proficient' : 'Developing',
+      audit: [],
+    });
+  });
+
+  // C. October 50m Published results (including target for pending post-window correction + 1 Removed/Restricted record)
+  const oct50mSamples: Array<{ id: string; athId: string; val: number }> = [
+    { id: 'res-oct-vikramaditya-50m', athId: 'ath-vikramaditya', val: 6.04 },
+    { id: 'res-oct-pranav-50m', athId: 'ath-pranav', val: 6.32 },
+    { id: 'res-oct-dev-50m', athId: 'ath-dev', val: 6.45 },
+  ];
+  oct50mSamples.forEach((s) => {
+    const ath = athletes.find((a) => a.id === s.athId);
+    if (!ath) return;
+    testResults.push({
+      id: s.id,
+      origin: 'Session',
+      sessionId: 'sess-oct-combine',
+      roundId: 'round-oct-base',
+      testId: 'test-org-50m',
+      testVersion: 1,
+      athleteId: s.athId,
+      state: 'Published',
+      trials: [
+        { trialIndex: 1, value: Number((s.val + 0.08).toFixed(2)) },
+        { trialIndex: 2, value: s.val },
+      ],
+      finalValue: s.val,
+      performedDate: octDate,
+      performedTime: '08:40',
+      recordedById: 'user-vikram-sc',
+      recordedByName: 'Vikram Singh',
+      recordedAt: `${octDate}T09:30`,
+      publishedById: 'user-vikram-sc',
+      publishedByName: 'Vikram Singh',
+      publishedAt: `${octDate}T15:00`,
+      sportUsed: ath.mainSport,
+      benchmarkIdUsed: 'bm-50m-main',
+      benchmarkLevel: s.val <= 6.09 ? 'High Performance' : 'Proficient',
+      audit: [],
+    });
+  });
+
+  if (athletes.some((a) => a.id === 'ath-kabir')) {
+    testResults.push({
+      id: 'res-removed-demo',
+      origin: 'Session',
+      sessionId: 'sess-oct-combine',
+      roundId: 'round-oct-base',
+      testId: 'test-org-50m',
+      testVersion: 1,
+      athleteId: 'ath-kabir',
+      state: 'Removed',
+      trials: [{ trialIndex: 1, value: 6.18 }],
+      finalValue: 6.18,
+      performedDate: octDate,
+      performedTime: '08:45',
+      recordedById: 'user-vikram-sc',
+      recordedByName: 'Vikram Singh',
+      recordedAt: `${octDate}T09:35`,
+      publishedById: 'user-vikram-sc',
+      publishedByName: 'Vikram Singh',
+      publishedAt: `${octDate}T15:00`,
+      restrictedReason: 'Duplicate timing gate misfire — restricted by Admin',
+      restrictedById: 'user-anil',
+      restrictedByName: 'Anil Verma',
+      restrictedAt: `${addDays(todayDate, -10)}T10:00`,
+      sportUsed: 'Athletics',
+      audit: [],
+    });
+  }
+
+  // D. Today's 24-athlete session (sess-tue-combine): 14 of 24 CMJ entered (12 clean Submitted, 1 Held Unusual, 1 Not tested Absent)
+  active24.slice(0, 14).forEach((ath, idx) => {
+    if (idx === 12) {
+      // Unusual flagged held entry (78.5 > 75 maxLimit)
+      testResults.push({
+        id: `res-tue-cmj-${ath.id}`,
+        origin: 'Session',
+        sessionId: 'sess-tue-combine',
+        roundId: 'round-nov-baseline',
+        testId: 'test-org-cmj',
+        testVersion: 1,
+        athleteId: ath.id,
+        state: 'Submitted',
+        trials: [
+          { trialIndex: 1, value: 42.2 },
+          { trialIndex: 2, value: 78.5 },
+          { trialIndex: 3, value: 41.8 },
+        ],
+        finalValue: 78.5,
+        performedDate: todayDate,
+        performedTime: '07:35',
+        recordedById: 'user-analyst',
+        recordedByName: 'Siddharth Kulkarni',
+        recordedAt: `${todayDate}T08:15`,
+        unusualFlagged: true,
+        isHeld: true,
+        sportUsed: ath.mainSport,
+        audit: [],
+      });
+      return;
+    }
+    if (idx === 13) {
+      // Not tested reason (Absent)
+      testResults.push({
+        id: `res-tue-cmj-${ath.id}`,
+        origin: 'Session',
+        sessionId: 'sess-tue-combine',
+        roundId: 'round-nov-baseline',
+        testId: 'test-org-cmj',
+        testVersion: 1,
+        athleteId: ath.id,
+        state: 'Submitted',
+        trials: [],
+        notTestedReason: 'Absent',
+        performedDate: todayDate,
+        performedTime: '07:40',
+        recordedById: 'user-analyst',
+        recordedByName: 'Siddharth Kulkarni',
+        recordedAt: `${todayDate}T08:16`,
+        sportUsed: ath.mainSport,
+        audit: [],
+      });
+      return;
+    }
+    const baseVal =
+      ath.id === 'ath-riya'
+        ? 41.4
+        : ath.id === 'ath-dev'
+        ? 47.0
+        : Number((33.5 + idx * 1.4).toFixed(1));
+    testResults.push({
+      id: `res-tue-cmj-${ath.id}`,
+      origin: 'Session',
+      sessionId: 'sess-tue-combine',
+      roundId: 'round-nov-baseline',
+      testId: 'test-org-cmj',
+      testVersion: 1,
+      athleteId: ath.id,
+      state: 'Submitted',
+      trials: [
+        { trialIndex: 1, value: Number((baseVal - 0.6).toFixed(1)) },
+        { trialIndex: 2, value: baseVal },
+        { trialIndex: 3, value: Number((baseVal - 0.2).toFixed(1)) },
+      ],
+      finalValue: baseVal,
+      performedDate: todayDate,
+      performedTime: '07:20',
+      recordedById: 'user-analyst',
+      recordedByName: 'Siddharth Kulkarni',
+      recordedAt: `${todayDate}T08:10`,
+      sportUsed: ath.mainSport,
+      audit: [],
+    });
+  });
+
+  // E. Yesterday's Badminton Footwork Rating test results (Submitted, awaiting publish)
+  if (athletes.some((a) => a.id === 'ath-riya')) {
+    testResults.push({
+      id: 'res-mon-fw-riya',
+      origin: 'Session',
+      sessionId: 'sess-mon-bad-test',
+      testId: 'test-org-footwork-rating',
+      testVersion: 1,
+      athleteId: 'ath-riya',
+      state: 'Submitted',
+      trials: [{ trialIndex: 1, value: 4.3 }],
+      ratingLevel: 4,
+      ratingCriteriaValues: {
+        'crit-fw-split': 5,
+        'crit-fw-lunge': 4,
+        'crit-fw-recovery': 4,
+      },
+      finalValue: 4.3,
+      performedDate: yestDate,
+      performedTime: '14:20',
+      recordedById: 'user-meera',
+      recordedByName: 'Dr. Meera Rao',
+      recordedAt: `${yestDate}T15:05`,
+      sportUsed: 'Badminton',
+      audit: [],
+    });
+  }
+  if (athletes.some((a) => a.id === 'ath-ananya')) {
+    testResults.push({
+      id: 'res-mon-fw-ananya',
+      origin: 'Session',
+      sessionId: 'sess-mon-bad-test',
+      testId: 'test-org-footwork-rating',
+      testVersion: 1,
+      athleteId: 'ath-ananya',
+      state: 'Submitted',
+      trials: [{ trialIndex: 1, value: 3.7 }],
+      ratingLevel: 4,
+      ratingCriteriaValues: {
+        'crit-fw-split': 4,
+        'crit-fw-lunge': 3,
+        'crit-fw-recovery': 4,
+      },
+      finalValue: 3.7,
+      performedDate: yestDate,
+      performedTime: '14:30',
+      recordedById: 'user-meera',
+      recordedByName: 'Dr. Meera Rao',
+      recordedAt: `${yestDate}T15:08`,
+      sportUsed: 'Badminton',
+      audit: [],
+    });
+  }
+
+  // F. Imported past results batch (Demo data)
+  const importBatches: ImportBatch[] = [
+    {
+      id: 'batch-legacy-oct',
+      fileName: 'legacy_sprint_timing_oct_demo.csv',
+      importedById: 'user-anil',
+      importedByName: 'Anil Verma',
+      importedAt: `${addDays(todayDate, -18)}T16:15`,
+      resultIds: ['res-imp-arjunm-50m', 'res-imp-kavya-50m'],
+      rowCount: 2,
+      undone: false,
+    },
+  ];
+
+  if (athletes.some((a) => a.id === 'ath-arjunm')) {
+    testResults.push({
+      id: 'res-imp-arjunm-50m',
+      origin: 'Imported',
+      importBatchId: 'batch-legacy-oct',
+      testId: 'test-org-50m',
+      testVersion: 1,
+      athleteId: 'ath-arjunm',
+      state: 'Published',
+      trials: [{ trialIndex: 1, value: 6.12 }],
+      finalValue: 6.12,
+      performedDate: importDate,
+      recordedById: 'user-anil',
+      recordedByName: 'Anil Verma',
+      recordedAt: `${addDays(todayDate, -18)}T16:15`,
+      publishedById: 'user-anil',
+      publishedByName: 'Anil Verma',
+      publishedAt: `${addDays(todayDate, -18)}T16:15`,
+      sportUsed: 'Athletics',
+      benchmarkIdUsed: 'bm-50m-main',
+      benchmarkLevel: 'Proficient',
+      audit: [],
+    });
+  }
+  if (athletes.some((a) => a.id === 'ath-kavya')) {
+    testResults.push({
+      id: 'res-imp-kavya-50m',
+      origin: 'Imported',
+      importBatchId: 'batch-legacy-oct',
+      testId: 'test-org-50m',
+      testVersion: 1,
+      athleteId: 'ath-kavya',
+      state: 'Published',
+      trials: [{ trialIndex: 1, value: 5.96 }],
+      finalValue: 5.96,
+      performedDate: importDate,
+      recordedById: 'user-anil',
+      recordedByName: 'Anil Verma',
+      recordedAt: `${addDays(todayDate, -18)}T16:15`,
+      publishedById: 'user-anil',
+      publishedByName: 'Anil Verma',
+      publishedAt: `${addDays(todayDate, -18)}T16:15`,
+      sportUsed: 'Athletics',
+      benchmarkIdUsed: 'bm-50m-main',
+      benchmarkLevel: 'High Performance',
+      audit: [],
+    });
+  }
+
+  // G. Pending Late Entry & Post-Window Correction Requests
+  const lateEntryRequests: LateEntryRequest[] = [
+    {
+      id: 'late-req-1',
+      sessionId: `sess-hist-ath-${addDays(todayDate, -13)}`,
+      testId: 'test-org-50m',
+      requestedById: 'user-vikram',
+      requestedByName: 'Vikram Desai',
+      requestedAt: `${addDays(todayDate, -1)}T18:10`,
+      reason: 'Timing gate controller battery replacement delayed upload',
+      status: 'Pending',
+    },
+  ];
+
+  const correctionRequests: PostWindowCorrectionRequest[] = [
+    {
+      id: 'corr-req-1',
+      resultId: 'res-oct-vikramaditya-50m',
+      requestedById: 'user-analyst',
+      requestedByName: 'Siddharth Kulkarni',
+      requestedAt: `${addDays(todayDate, -1)}T17:45`,
+      reason: 'Gate 2 photobeam alignment verified from video log',
+      proposedFinalValue: 6.08,
+      proposedTrials: [
+        { trialIndex: 1, value: 6.12 },
+        { trialIndex: 2, value: 6.08 },
+      ],
+      status: 'Pending',
+    },
+  ];
+
   return {
     libraryTests,
     libraryBatteries,
     libraryBenchmarks,
     librarySettings,
+    testingRounds,
+    testResults,
+    lateEntryRequests,
+    correctionRequests,
+    importBatches,
   };
 }

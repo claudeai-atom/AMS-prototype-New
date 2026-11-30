@@ -54,13 +54,33 @@ import {
   canApproveBenchmarks,
   canCreateLibraryAssets,
   canEditTest,
+  canImportLibrary,
   canManageLibrarySettings,
+  canManageRounds,
+  canPublishRound,
+  canRecordTestResult,
   canValidateTest,
   canViewLibrary,
+  checkResultUnusual,
+  computeBodyMassSnapshot,
+  computeFinalValuesFromResult,
+  evaluateResultAgainstBenchmark,
+  getDefaultBenchmarkForTest,
+  getEffectiveSessionTestRoundId,
+  isResultReadyToPublish,
+  isResultWithinEditWindow,
+  isTestUsableInRoundOrBattery,
+  isValidPerformedTimeInSession,
+  isWithinRecordingWindow,
+  resolveAthleteSportForResult,
+  resolveAutoRoundLink,
   validateAgeGroups,
   validateBatteryDraft,
   validateBenchmarkDraft,
   validateTestDraft,
+  validateValueAgainstTestBounds,
+  type PastImportParsedRow,
+  type SessionUploadRowResult,
 } from '../lib/libraryRules';
 import type {
   AppNotification,
@@ -83,21 +103,30 @@ import type {
   ConfirmedDiagnosisRecord,
   Gender,
   HooperEntry,
+  ImportBatch,
   InjuryType,
+  LateEntryRequest,
   LibraryAgeGroup,
   LibraryBattery,
   LibraryBenchmark,
   LibraryTest,
   MedicalCase,
   NotConductedReason,
+  NotTestedReason,
   PainValue,
+  PostWindowCorrectionRequest,
   ProblemHistory,
   Programme,
   ReportReasonCategory,
+  ResultTrial,
   Role,
   Roster,
   RosterSport,
+  SessionTestConfig,
   SessionType,
+  TestingRound,
+  TestingRoundPurpose,
+  TestResult,
   TrainingSession,
 } from '../types/ams';
 
@@ -122,8 +151,17 @@ export type NavSection =
   | 'library-tests'
   | 'library-batteries'
   | 'library-benchmarks'
+  | 'library-rounds'
+  | 'library-results'
   | 'library-settings'
   | 'access-denied';
+
+export interface LibraryResultsContext {
+  tab: 'to-record' | 'to-publish' | 'requests' | 'all' | 'import';
+  sessionId?: string;
+  testId?: string;
+  entryMode?: 'list' | 'entry';
+}
 
 export interface LibraryRouteFilters {
   testsTab: 'Built-in' | 'Templates' | 'Organisation' | 'My drafts';
@@ -188,7 +226,9 @@ export interface AmsStore extends SeedState {
   libraryReturnTarget: { nav: NavSection; label: string } | null;
   libraryRouteFilters: LibraryRouteFilters;
   libraryBuilderContext: LibraryBuilderContext;
+  libraryResultsContext: LibraryResultsContext;
   librarySaveStatus: { state: 'idle' | 'saving' | 'saved' | 'error'; timeLabel?: string };
+  simulatedFailNextResultSave: boolean;
 
   // Navigation & Shell
   setNav: (nav: NavSection) => void;
@@ -198,15 +238,19 @@ export interface AmsStore extends SeedState {
       | 'library-tests'
       | 'library-batteries'
       | 'library-benchmarks'
+      | 'library-rounds'
+      | 'library-results'
       | 'library-settings',
     returnTarget?: { nav: NavSection; label: string } | null
   ) => void;
+  openLibraryResults: (partial: Partial<LibraryResultsContext>) => void;
   setLibraryRouteFilters: (partial: Partial<LibraryRouteFilters>) => void;
   setLibraryBuilderContext: (ctx: LibraryBuilderContext) => void;
   setLibrarySaveStatus: (status: {
     state: 'idle' | 'saving' | 'saved' | 'error';
     timeLabel?: string;
   }) => void;
+  triggerFailNextResultSave: () => void;
   openSession: (sessionId: string) => void;
   openSessionLoad: (sessionId: string) => void;
   openAthleteProfile: (athleteId: string) => void;
@@ -291,6 +335,7 @@ export interface AmsStore extends SeedState {
     plannedEffort?: number;
     recurringWeeks?: number;
     reconstructedReason?: string;
+    sessionTests?: SessionTestConfig[];
   }) => string;
   editSession: (
     sessionId: string,
@@ -307,6 +352,7 @@ export interface AmsStore extends SeedState {
       notes?: string;
       collectLoad?: boolean;
       plannedEffort?: number | null;
+      sessionTests?: SessionTestConfig[];
     },
     reason: string
   ) => void;
@@ -620,7 +666,8 @@ export interface AmsStore extends SeedState {
   setTestUnusualLimit: (
     testId: string,
     minLimit: number | undefined,
-    maxLimit: number | undefined
+    maxLimit: number | undefined,
+    maxDelta?: number | undefined
   ) => { ok: boolean; error?: string };
   setTestTypicalError: (
     testId: string,
@@ -630,6 +677,139 @@ export interface AmsStore extends SeedState {
   ) => { ok: boolean; error?: string };
   saveLibraryAgeGroups: (groups: LibraryAgeGroup[]) => { ok: boolean; error?: string };
   toggleAdminChecklistItem: (itemId: string) => void;
+
+  // Sports Science Library (Stage 2: Rounds, Session Tests, Results, Requests & Imports)
+  createTestingRound: (input: {
+    name: string;
+    purpose: TestingRoundPurpose;
+    isBaseline: boolean;
+    startDate: string;
+    endDate: string;
+    leadId: string;
+    athleteIds: string[];
+    testIds: string[];
+    openImmediately?: boolean;
+  }) => { ok: boolean; roundId?: string; error?: string };
+  updateTestingRound: (
+    roundId: string,
+    partial: Partial<
+      Pick<TestingRound, 'name' | 'purpose' | 'isBaseline' | 'startDate' | 'endDate' | 'leadId' | 'athleteIds' | 'testIds' | 'state'>
+    >,
+    reason?: string
+  ) => { ok: boolean; error?: string };
+  closeTestingRound: (roundId: string, reason: string) => { ok: boolean; error?: string };
+  setRoundExcused: (
+    roundId: string,
+    athleteId: string,
+    testId: string,
+    excused: boolean,
+    reason?: string
+  ) => { ok: boolean; error?: string };
+
+  updateSessionTests: (
+    sessionId: string,
+    sessionTests: SessionTestConfig[],
+    reason?: string
+  ) => { ok: boolean; error?: string };
+  addSessionTest: (sessionId: string, testId: string) => { ok: boolean; error?: string };
+  addSessionBattery: (sessionId: string, batteryId: string) => { ok: boolean; error?: string };
+  fillSessionTestsFromRound: (sessionId: string, roundId: string) => { ok: boolean; addedCount?: number; error?: string };
+  setSessionTestRoundLink: (
+    sessionId: string,
+    configId: string,
+    roundId: string | undefined,
+    reason?: string
+  ) => { ok: boolean; error?: string };
+
+  saveTestResultDraft: (input: {
+    sessionId: string;
+    testId: string;
+    athleteId: string;
+    trials: ResultTrial[];
+    ratingLevel?: number;
+    ratingCriteriaValues?: Record<string, number>;
+    extraMeasureValues?: Record<string, number>;
+    method?: string;
+    conditions?: Record<string, string>;
+    endedEarly?: boolean;
+    atMaximum?: boolean;
+    performedTime?: string;
+    comment?: string;
+    notTestedReason?: NotTestedReason;
+    submitImmediately?: boolean;
+    unusualKeepConfirmed?: boolean;
+  }) => { ok: boolean; result?: TestResult; isUnusual?: boolean; error?: string };
+  markAbsentAthletesNotTested: (
+    sessionId: string,
+    testId: string
+  ) => { ok: boolean; count?: number; error?: string };
+  saveSessionUploadDrafts: (
+    sessionId: string,
+    rows: SessionUploadRowResult[]
+  ) => { ok: boolean; savedCount?: number; error?: string };
+  submitSessionResults: (
+    sessionId: string,
+    testId?: string
+  ) => { ok: boolean; submittedCount?: number; heldCount?: number; error?: string };
+  resolveUnusualResult: (
+    resultId: string,
+    decision: 'Keep value' | 'Corrected',
+    updatedTrials?: ResultTrial[],
+    updatedRatingLevel?: number,
+    updatedRatingCriteriaValues?: Record<string, number>
+  ) => { ok: boolean; error?: string };
+
+  publishResults: (input: {
+    resultIds: string[];
+    benchmarkOverrides?: Record<string, string>;
+    sportOverrides?: Record<string, RosterSport>;
+  }) => { ok: boolean; publishedCount?: number; error?: string };
+  correctPublishedResult: (
+    resultId: string,
+    input: {
+      trials: ResultTrial[];
+      ratingLevel?: number;
+      ratingCriteriaValues?: Record<string, number>;
+      comment?: string;
+    },
+    reason: string
+  ) => { ok: boolean; newResultId?: string; error?: string };
+  voidPublishedResult: (resultId: string, reason: string) => { ok: boolean; error?: string };
+  removeAndRestrictResult: (resultId: string, reason: string) => { ok: boolean; error?: string };
+  restoreRestrictedResult: (resultId: string, reason: string) => { ok: boolean; error?: string };
+
+  requestLateEntry: (
+    sessionId: string,
+    testId: string,
+    reason: string
+  ) => { ok: boolean; requestId?: string; error?: string };
+  decideLateEntryRequest: (
+    requestId: string,
+    approve: boolean,
+    reason: string
+  ) => { ok: boolean; error?: string };
+  requestPostWindowCorrection: (
+    resultId: string,
+    proposedTrials: ResultTrial[],
+    proposedFinalValue: number | undefined,
+    reason: string
+  ) => { ok: boolean; requestId?: string; error?: string };
+  decidePostWindowCorrection: (
+    requestId: string,
+    approve: boolean,
+    reason: string
+  ) => { ok: boolean; error?: string };
+
+  publishImportedResultsBatch: (
+    fileName: string,
+    rows: PastImportParsedRow[]
+  ) => { ok: boolean; batchId?: string; count?: number; error?: string };
+  undoImportBatch: (batchId: string, reason: string) => { ok: boolean; error?: string };
+  applyBenchmarkRecheck: (
+    testId: string,
+    benchmarkId: string,
+    resultIds: string[]
+  ) => { ok: boolean; updatedCount?: number; error?: string };
 }
 
 const uid = (prefix: string) =>
@@ -676,6 +856,11 @@ function captureSnapshot(state: AmsStore, label: string): UndoSnapshot {
       libraryBatteries: state.libraryBatteries,
       libraryBenchmarks: state.libraryBenchmarks,
       librarySettings: state.librarySettings,
+      testingRounds: state.testingRounds,
+      testResults: state.testResults,
+      lateEntryRequests: state.lateEntryRequests,
+      correctionRequests: state.correctionRequests,
+      importBatches: state.importBatches,
       deletedProgrammeAudits: state.deletedProgrammeAudits,
     },
   };
@@ -1093,7 +1278,9 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
   libraryReturnTarget: null,
   libraryRouteFilters: { ...DEFAULT_LIBRARY_FILTERS },
   libraryBuilderContext: { mode: 'none' },
+  libraryResultsContext: { tab: 'to-record', entryMode: 'list' },
   librarySaveStatus: { state: 'idle' },
+  simulatedFailNextResultSave: false,
 
   setNav: (nav) => set({ activeNav: nav }),
 
@@ -1101,8 +1288,22 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
     set((s) => ({
       activeNav: nav,
       libraryBuilderContext: { mode: 'none' },
+      libraryResultsContext:
+        nav === 'library-results'
+          ? { tab: s.libraryResultsContext.tab, entryMode: 'list' }
+          : s.libraryResultsContext,
       libraryReturnTarget:
         returnTarget !== undefined ? returnTarget : s.libraryReturnTarget,
+    })),
+
+  openLibraryResults: (partial) =>
+    set((s) => ({
+      activeNav: 'library-results',
+      libraryBuilderContext: { mode: 'none' },
+      libraryResultsContext: {
+        ...s.libraryResultsContext,
+        ...partial,
+      },
     })),
 
   setLibraryRouteFilters: (partial) =>
@@ -1113,6 +1314,8 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
   setLibraryBuilderContext: (ctx) => set({ libraryBuilderContext: ctx }),
 
   setLibrarySaveStatus: (status) => set({ librarySaveStatus: status }),
+
+  triggerFailNextResultSave: () => set({ simulatedFailNextResultSave: true }),
 
   openSession: (sessionId) =>
     set({ selectedSessionId: sessionId, activeNav: 'session-detail' }),
@@ -1257,7 +1460,9 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
       libraryReturnTarget: null,
       libraryRouteFilters: { ...DEFAULT_LIBRARY_FILTERS },
       libraryBuilderContext: { mode: 'none' },
+      libraryResultsContext: { tab: 'to-record', entryMode: 'list' },
       librarySaveStatus: { state: 'idle' },
+      simulatedFailNextResultSave: false,
     });
   },
 
@@ -1867,7 +2072,7 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
           coachInstruction: eff.coachInstruction,
         };
       }
-      newSessions.push({
+      const baseSession: TrainingSession = {
         id,
         title: input.title,
         type: input.type,
@@ -1903,7 +2108,25 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
             input.reconstructedReason
           ),
         ],
-      });
+      };
+      if (
+        input.sessionTests &&
+        input.sessionTests.length > 0 &&
+        !isPriv &&
+        !isRehabSession(baseSession)
+      ) {
+        baseSession.sessionTests = input.sessionTests.map((st, idx) => {
+          const t = state.libraryTests.find((x) => x.id === st.testId);
+          return {
+            ...st,
+            order: idx,
+            roundLink: t
+              ? resolveAutoRoundLink(baseSession, t, state.testingRounds, st.roundLink)
+              : st.roundLink,
+          };
+        });
+      }
+      newSessions.push(baseSession);
 
       if (isPriv && w === 0) {
         for (const supId of input.supervisorIds) {
@@ -2008,33 +2231,49 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
 
       return {
         lastUndo: captureSnapshot(s, `Edit ${target.title}`),
-        sessions: s.sessions.map((sess) =>
-          sess.id === sessionId
-            ? {
-                ...sess,
-                title: partial.title ?? sess.title,
-                type: nextType,
-                isPrivate: nextIsPriv,
-                collectLoad: nextCollectLoad,
-                plannedEffort: nextPlannedEffort,
-                venueId: partial.venueId ?? sess.venueId,
-                supervisorIds: nextSupIds,
-                supervisorId: nextSupIds[0] ?? '',
-                supervisorRole: nextSupRole,
-                athleteIds: nextAthIds,
-                attendance: nextAttendance,
-                availabilitySnapshot: nextSnap,
-                date: partial.date ?? sess.date,
-                startTime: partial.startTime ?? sess.startTime,
-                endTime: partial.endTime ?? sess.endTime,
-                notes: partial.notes ?? sess.notes,
-                audit: [
-                  ...sess.audit,
-                  makeAudit(s, 'Session Edited', sess.title, partial.title ?? 'Updated', reason),
-                ],
-              }
-            : sess
-        ),
+        sessions: s.sessions.map((sess) => {
+          if (sess.id !== sessionId) return sess;
+          const updatedSess: TrainingSession = {
+            ...sess,
+            title: partial.title ?? sess.title,
+            type: nextType,
+            isPrivate: nextIsPriv,
+            collectLoad: nextCollectLoad,
+            plannedEffort: nextPlannedEffort,
+            venueId: partial.venueId ?? sess.venueId,
+            supervisorIds: nextSupIds,
+            supervisorId: nextSupIds[0] ?? '',
+            supervisorRole: nextSupRole,
+            athleteIds: nextAthIds,
+            attendance: nextAttendance,
+            availabilitySnapshot: nextSnap,
+            date: partial.date ?? sess.date,
+            startTime: partial.startTime ?? sess.startTime,
+            endTime: partial.endTime ?? sess.endTime,
+            notes: partial.notes ?? sess.notes,
+            audit: [
+              ...sess.audit,
+              makeAudit(s, 'Session Edited', sess.title, partial.title ?? 'Updated', reason),
+            ],
+          };
+          if (partial.sessionTests !== undefined) {
+            if (nextIsPriv || isRehabSession(updatedSess)) {
+              updatedSess.sessionTests = undefined;
+            } else {
+              updatedSess.sessionTests = partial.sessionTests.map((st, idx) => {
+                const t = s.libraryTests.find((x) => x.id === st.testId);
+                return {
+                  ...st,
+                  order: idx,
+                  roundLink: t
+                    ? resolveAutoRoundLink(updatedSess, t, s.testingRounds, st.roundLink)
+                    : st.roundLink,
+                };
+              });
+            }
+          }
+          return updatedSess;
+        }),
       };
     }),
 
@@ -6152,7 +6391,7 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
     return { ok: true };
   },
 
-  setTestUnusualLimit: (testId, minLimit, maxLimit) => {
+  setTestUnusualLimit: (testId, minLimit, maxLimit, maxDelta) => {
     const state = get();
     if (!canManageLibrarySettings(state.activeRole)) {
       return { ok: false, error: 'Admin only.' };
@@ -6164,16 +6403,20 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
     ) {
       return { ok: false, error: 'Minimum limit must be less than maximum limit.' };
     }
+    if (maxDelta !== undefined && (!Number.isFinite(maxDelta) || maxDelta <= 0)) {
+      return { ok: false, error: 'Max change must be greater than 0.' };
+    }
     const actor = state.users.find((u) => u.id === state.activeUserId);
     set((s) => {
       const nextLimits = { ...s.librarySettings.unusualLimits };
-      if (minLimit === undefined && maxLimit === undefined) {
+      if (minLimit === undefined && maxLimit === undefined && maxDelta === undefined) {
         delete nextLimits[testId];
       } else {
         nextLimits[testId] = {
           testId,
           minLimit,
           maxLimit,
+          maxDelta,
           updatedByName: actor?.name ?? 'Admin',
           updatedAt: state.demoClock,
         };
@@ -6249,4 +6492,1588 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
         },
       };
     }),
+
+  // ==========================================
+  // Stage 2: Testing Rounds, Session Tests, Results, Requests & Imports
+  // ==========================================
+
+  createTestingRound: (input) => {
+    const state = get();
+    if (!canManageRounds(state.activeRole)) {
+      return { ok: false, error: 'You do not have permission to create testing rounds.' };
+    }
+    const name = input.name.trim();
+    if (name.length < 3 || name.length > 100) {
+      return { ok: false, error: 'Round name must be between 3 and 100 characters.' };
+    }
+    if (!input.startDate || !input.endDate || input.startDate > input.endDate) {
+      return { ok: false, error: 'End date must be on or after start date.' };
+    }
+    if (input.athleteIds.length === 0) {
+      return { ok: false, error: 'Select at least one athlete for the testing round.' };
+    }
+    const validTestIds = input.testIds.filter((tid) => {
+      const t = state.libraryTests.find((x) => x.id === tid);
+      return t ? isTestUsableInRoundOrBattery(t) : false;
+    });
+    if (validTestIds.length === 0) {
+      return { ok: false, error: 'Select at least one Ready test.' };
+    }
+
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    const lead = state.users.find((u) => u.id === input.leadId) ?? actor;
+    const roundId = uid('round');
+    const newRound: TestingRound = {
+      id: roundId,
+      name,
+      purpose: input.purpose,
+      isBaseline: input.isBaseline,
+      state: input.openImmediately ? 'Open' : 'Draft',
+      startDate: input.startDate,
+      endDate: input.endDate,
+      leadId: lead?.id ?? state.activeUserId,
+      leadName: lead?.name ?? 'Staff',
+      athleteIds: [...new Set(input.athleteIds)],
+      testIds: [...new Set(validTestIds)],
+      excused: {},
+      createdById: state.activeUserId,
+      createdByName: actor?.name ?? 'Staff',
+      createdAt: state.demoClock,
+      updatedAt: state.demoClock,
+      audit: [makeAudit(state, 'Round Created', 'None', input.openImmediately ? 'Open' : 'Draft')],
+    };
+
+    const nextRounds = [newRound, ...state.testingRounds];
+    // Re-evaluate auto round links on non-closed matching sessions without existing override/removal
+    const nextSessions = state.sessions.map((sess) => {
+      if (!sess.sessionTests || sess.sessionTests.length === 0) return sess;
+      if (sess.date < newRound.startDate || sess.date > newRound.endDate) return sess;
+      let changed = false;
+      const updatedTests = sess.sessionTests.map((st) => {
+        if (st.roundLink?.roundId || st.roundLink?.removed) return st;
+        const t = state.libraryTests.find((x) => x.id === st.testId);
+        if (!t) return st;
+        const resolved = resolveAutoRoundLink(sess, t, nextRounds, st.roundLink);
+        if (resolved?.roundId) {
+          changed = true;
+          return { ...st, roundLink: resolved };
+        }
+        return st;
+      });
+      return changed ? { ...sess, sessionTests: updatedTests } : sess;
+    });
+
+    set({
+      lastUndo: captureSnapshot(state, `Create round ${name}`),
+      testingRounds: nextRounds,
+      sessions: nextSessions,
+    });
+    return { ok: true, roundId };
+  },
+
+  updateTestingRound: (roundId, partial, reason) => {
+    const state = get();
+    if (!canManageRounds(state.activeRole)) {
+      return { ok: false, error: 'You do not have permission to edit testing rounds.' };
+    }
+    const existing = state.testingRounds.find((r) => r.id === roundId);
+    if (!existing) return { ok: false, error: 'Testing round not found.' };
+    if (existing.state === 'Closed') {
+      return { ok: false, error: 'Closed testing rounds cannot be edited.' };
+    }
+    const structuralEdit =
+      partial.name !== undefined ||
+      partial.startDate !== undefined ||
+      partial.endDate !== undefined ||
+      partial.athleteIds !== undefined ||
+      partial.testIds !== undefined ||
+      partial.purpose !== undefined ||
+      partial.isBaseline !== undefined;
+    if (existing.state === 'Open' && structuralEdit && (!reason || reason.trim().length < 5)) {
+      return { ok: false, error: 'Enter a reason (at least 5 characters) when editing an Open round.' };
+    }
+    const nextStart = partial.startDate ?? existing.startDate;
+    const nextEnd = partial.endDate ?? existing.endDate;
+    if (nextStart > nextEnd) {
+      return { ok: false, error: 'End date must be on or after start date.' };
+    }
+    const leadUser = partial.leadId ? state.users.find((u) => u.id === partial.leadId) : undefined;
+    const nextTests = partial.testIds
+      ? partial.testIds.filter((tid) => {
+          const t = state.libraryTests.find((x) => x.id === tid);
+          return t ? isTestUsableInRoundOrBattery(t) : false;
+        })
+      : existing.testIds;
+    if (nextTests.length === 0) {
+      return { ok: false, error: 'Round must keep at least one Ready test.' };
+    }
+
+    const updatedRound: TestingRound = {
+      ...existing,
+      ...partial,
+      testIds: nextTests,
+      leadName: leadUser ? leadUser.name : existing.leadName,
+      updatedAt: state.demoClock,
+      audit: [
+        ...existing.audit,
+        makeAudit(
+          state,
+          partial.state && partial.state !== existing.state ? 'Round State' : 'Round Edited',
+          existing.state,
+          partial.state ?? 'Updated',
+          reason?.trim()
+        ),
+      ],
+    };
+
+    const nextRounds = state.testingRounds.map((r) => (r.id === roundId ? updatedRound : r));
+    const nextSessions =
+      updatedRound.state === 'Open'
+        ? state.sessions.map((sess) => {
+            if (!sess.sessionTests || sess.sessionTests.length === 0) return sess;
+            let changed = false;
+            const stList = sess.sessionTests.map((st) => {
+              if (st.roundLink?.roundId || st.roundLink?.removed) return st;
+              const t = state.libraryTests.find((x) => x.id === st.testId);
+              if (!t) return st;
+              const resolved = resolveAutoRoundLink(sess, t, nextRounds, st.roundLink);
+              if (resolved?.roundId) {
+                changed = true;
+                return { ...st, roundLink: resolved };
+              }
+              return st;
+            });
+            return changed ? { ...sess, sessionTests: stList } : sess;
+          })
+        : state.sessions;
+
+    set({
+      lastUndo: captureSnapshot(state, `Edit round ${existing.name}`),
+      testingRounds: nextRounds,
+      sessions: nextSessions,
+    });
+    return { ok: true };
+  },
+
+  closeTestingRound: (roundId, reason) => {
+    const state = get();
+    if (!canManageRounds(state.activeRole)) {
+      return { ok: false, error: 'Permission denied.' };
+    }
+    const existing = state.testingRounds.find((r) => r.id === roundId);
+    if (!existing) return { ok: false, error: 'Testing round not found.' };
+    if (existing.state === 'Closed') return { ok: false, error: 'Round is already closed.' };
+    if (!reason || reason.trim().length < 5) {
+      return { ok: false, error: 'Enter a closing reason of at least 5 characters.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    set((s) => ({
+      lastUndo: captureSnapshot(s, `Close round ${existing.name}`),
+      testingRounds: s.testingRounds.map((r) =>
+        r.id === roundId
+          ? {
+              ...r,
+              state: 'Closed',
+              closedAt: s.demoClock,
+              closedById: s.activeUserId,
+              closedByName: actor?.name ?? 'Staff',
+              updatedAt: s.demoClock,
+              audit: [
+                ...r.audit,
+                makeAudit(s, 'Round State', r.state, 'Closed', reason.trim()),
+              ],
+            }
+          : r
+      ),
+    }));
+    return { ok: true };
+  },
+
+  setRoundExcused: (roundId, athleteId, testId, excused, reason) => {
+    const state = get();
+    if (!canManageRounds(state.activeRole)) {
+      return { ok: false, error: 'Permission denied.' };
+    }
+    const round = state.testingRounds.find((r) => r.id === roundId);
+    if (!round) return { ok: false, error: 'Testing round not found.' };
+    if (round.state === 'Closed') {
+      return { ok: false, error: 'Closed testing rounds cannot be changed.' };
+    }
+    if (excused && (!reason || reason.trim().length < 5)) {
+      return { ok: false, error: 'Enter an excuse reason of at least 5 characters.' };
+    }
+    const key = `${athleteId}::${testId}`;
+    set((s) => ({
+      testingRounds: s.testingRounds.map((r) => {
+        if (r.id !== roundId) return r;
+        const nextExcused = { ...r.excused };
+        if (excused) {
+          nextExcused[key] = reason!.trim();
+        } else {
+          delete nextExcused[key];
+        }
+        return {
+          ...r,
+          excused: nextExcused,
+          updatedAt: s.demoClock,
+          audit: [
+            ...r.audit,
+            makeAudit(
+              s,
+              'Round Excused',
+              excused ? 'Active' : 'Excused',
+              excused ? 'Excused' : 'Active',
+              reason?.trim()
+            ),
+          ],
+        };
+      }),
+    }));
+    return { ok: true };
+  },
+
+  updateSessionTests: (sessionId, sessionTests, reason) => {
+    const state = get();
+    if (state.activeRole === 'Athlete') {
+      return { ok: false, error: 'Athletes cannot edit session tests.' };
+    }
+    const sess = state.sessions.find((x) => x.id === sessionId);
+    if (!sess) return { ok: false, error: 'Session not found.' };
+    if (isSessionPrivate(sess) || sess.type === 'Psychology' || isRehabSession(sess)) {
+      return {
+        ok: false,
+        error: 'For performance assessment only, not rehab or return-to-play testing.',
+      };
+    }
+    const normalized: SessionTestConfig[] = [];
+    const seenTestIds = new Set<string>();
+    sessionTests.forEach((st) => {
+      if (seenTestIds.has(st.testId)) return;
+      const t = state.libraryTests.find((x) => x.id === st.testId);
+      if (!t || !isTestUsableInRoundOrBattery(t)) return;
+      seenTestIds.add(st.testId);
+      normalized.push({
+        ...st,
+        order: normalized.length,
+        roundLink: resolveAutoRoundLink(sess, t, state.testingRounds, st.roundLink),
+      });
+    });
+
+    set((s) => ({
+      lastUndo: captureSnapshot(s, `Update tests for ${sess.title}`),
+      sessions: s.sessions.map((x) =>
+        x.id === sessionId
+          ? {
+              ...x,
+              sessionTests: normalized,
+              audit: [
+                ...x.audit,
+                makeAudit(
+                  s,
+                  'Session Tests',
+                  `${x.sessionTests?.length ?? 0} test(s)`,
+                  `${normalized.length} test(s)`,
+                  reason
+                ),
+              ],
+            }
+          : x
+      ),
+    }));
+    return { ok: true };
+  },
+
+  addSessionTest: (sessionId, testId) => {
+    const state = get();
+    const sess = state.sessions.find((x) => x.id === sessionId);
+    if (!sess) return { ok: false, error: 'Session not found.' };
+    const test = state.libraryTests.find((t) => t.id === testId);
+    if (!test || !isTestUsableInRoundOrBattery(test)) {
+      return { ok: false, error: 'Only Ready, enabled tests can be attached to a session.' };
+    }
+    const current = sess.sessionTests ?? [];
+    if (current.some((st) => st.testId === testId)) {
+      return { ok: false, error: `"${test.name}" is already attached to this session.` };
+    }
+    const next: SessionTestConfig[] = [
+      ...current,
+      {
+        id: uid('st'),
+        testId,
+        order: current.length,
+        roundLink: resolveAutoRoundLink(sess, test, state.testingRounds),
+      },
+    ];
+    return get().updateSessionTests(sessionId, next, `Added ${test.name}`);
+  },
+
+  addSessionBattery: (sessionId, batteryId) => {
+    const state = get();
+    const sess = state.sessions.find((x) => x.id === sessionId);
+    if (!sess) return { ok: false, error: 'Session not found.' };
+    const bat = state.libraryBatteries.find((b) => b.id === batteryId && b.state === 'Ready');
+    if (!bat) return { ok: false, error: 'Ready battery not found.' };
+    const current = sess.sessionTests ?? [];
+    const existingIds = new Set(current.map((c) => c.testId));
+    const added: SessionTestConfig[] = [...current];
+    for (const item of bat.tests) {
+      if (existingIds.has(item.testId)) continue;
+      const test = state.libraryTests.find((t) => t.id === item.testId);
+      if (!test || !isTestUsableInRoundOrBattery(test)) continue;
+      existingIds.add(item.testId);
+      added.push({
+        id: uid('st'),
+        testId: item.testId,
+        batteryId: bat.id,
+        order: added.length,
+        roundLink: resolveAutoRoundLink(sess, test, state.testingRounds),
+      });
+    }
+    if (added.length === current.length) {
+      return { ok: false, error: 'All Ready tests in this battery are already attached.' };
+    }
+    return get().updateSessionTests(sessionId, added, `Added battery ${bat.name}`);
+  },
+
+  fillSessionTestsFromRound: (sessionId, roundId) => {
+    const state = get();
+    const sess = state.sessions.find((x) => x.id === sessionId);
+    if (!sess) return { ok: false, error: 'Session not found.' };
+    const round = state.testingRounds.find((r) => r.id === roundId);
+    if (!round) return { ok: false, error: 'Testing round not found.' };
+    const current = sess.sessionTests ?? [];
+    const mapByTest = new Map<string, SessionTestConfig>();
+    current.forEach((st) => mapByTest.set(st.testId, st));
+    let addedCount = 0;
+    for (const tid of round.testIds) {
+      const test = state.libraryTests.find((t) => t.id === tid);
+      if (!test || !isTestUsableInRoundOrBattery(test)) continue;
+      if (!mapByTest.has(tid)) {
+        addedCount++;
+        mapByTest.set(tid, {
+          id: uid('st'),
+          testId: tid,
+          order: mapByTest.size,
+          roundLink: { roundId },
+        });
+      }
+    }
+    const res = get().updateSessionTests(
+      sessionId,
+      Array.from(mapByTest.values()),
+      `Fill from round: ${round.name}`
+    );
+    return res.ok ? { ok: true, addedCount } : res;
+  },
+
+  setSessionTestRoundLink: (sessionId, configId, roundId, reason) => {
+    const state = get();
+    const sess = state.sessions.find((x) => x.id === sessionId);
+    if (!sess || !sess.sessionTests) return { ok: false, error: 'Session test not found.' };
+    const targetCfg = sess.sessionTests.find((st) => st.id === configId);
+    if (!targetCfg) return { ok: false, error: 'Session test not found.' };
+    if (!roundId && (!reason || reason.trim().length < 5)) {
+      return { ok: false, error: 'Enter a reason (at least 5 characters) to remove the round link.' };
+    }
+    const nextTests = sess.sessionTests.map((st) =>
+      st.id === configId
+        ? {
+            ...st,
+            roundLink: roundId
+              ? { roundId }
+              : { removed: true, removedReason: reason?.trim() },
+          }
+        : st
+    );
+    const nextResults = state.testResults.map((r) =>
+      r.sessionId === sessionId &&
+      r.testId === targetCfg.testId &&
+      r.state !== 'Published' &&
+      r.state !== 'Void' &&
+      r.state !== 'Removed'
+        ? { ...r, roundId }
+        : r
+    );
+    set((s) => ({
+      sessions: s.sessions.map((x) =>
+        x.id === sessionId
+          ? {
+              ...x,
+              sessionTests: nextTests,
+              audit: [
+                ...x.audit,
+                makeAudit(
+                  s,
+                  'Round Link',
+                  targetCfg.roundLink?.roundId ?? 'None',
+                  roundId ?? 'Removed',
+                  reason?.trim()
+                ),
+              ],
+            }
+          : x
+      ),
+      testResults: nextResults,
+    }));
+    return { ok: true };
+  },
+
+  saveTestResultDraft: (input) => {
+    const state = get();
+    if (state.simulatedFailNextResultSave) {
+      set({
+        simulatedFailNextResultSave: false,
+        librarySaveStatus: { state: 'error' },
+      });
+      return {
+        ok: false,
+        error: 'Could not save result. Check your connection and retry.',
+      };
+    }
+
+    if (!canRecordTestResult(state.activeRole)) {
+      return { ok: false, error: 'Your active role cannot record test results.' };
+    }
+    const sess = state.sessions.find((x) => x.id === input.sessionId);
+    if (!sess) return { ok: false, error: 'Session not found.' };
+    if (!isWithinRecordingWindow(sess, state.demoClock, state.lateEntryRequests, input.testId)) {
+      return {
+        ok: false,
+        error: 'The 7-day recording window has closed for this session. Request late entry.',
+      };
+    }
+    const test = state.libraryTests.find((t) => t.id === input.testId);
+    if (!test) return { ok: false, error: 'Test not found.' };
+    if (input.performedTime && !isValidPerformedTimeInSession(input.performedTime, sess)) {
+      return {
+        ok: false,
+        error: `Performed time must be within session hours (${sess.startTime}–${sess.endTime}).`,
+      };
+    }
+
+    const existing = state.testResults.find(
+      (r) =>
+        r.sessionId === input.sessionId &&
+        r.testId === input.testId &&
+        r.athleteId === input.athleteId &&
+        r.state !== 'Void' &&
+        r.state !== 'Removed' &&
+        !r.supersededById
+    );
+    if (existing && existing.state === 'Published') {
+      return {
+        ok: false,
+        error: 'Published results cannot be overwritten directly. Use Correct or Void instead.',
+      };
+    }
+
+    // Validate numeric trial bounds
+    if (!input.notTestedReason) {
+      for (const tr of input.trials) {
+        if (test.sides === 'Left & Right') {
+          const errL = validateValueAgainstTestBounds(tr.leftValue, test);
+          if (errL) return { ok: false, error: errL };
+          const errR = validateValueAgainstTestBounds(tr.rightValue, test);
+          if (errR) return { ok: false, error: errR };
+        } else {
+          const err = validateValueAgainstTestBounds(tr.value, test);
+          if (err) return { ok: false, error: err };
+        }
+      }
+    }
+
+    const computed = input.notTestedReason
+      ? {}
+      : computeFinalValuesFromResult(
+          input.trials,
+          test,
+          input.ratingCriteriaValues,
+          input.ratingLevel
+        );
+
+    const unusual =
+      !input.notTestedReason &&
+      (checkResultUnusual({
+        value: computed.finalValue,
+        athleteId: input.athleteId,
+        testId: input.testId,
+        settings: state.librarySettings,
+        testResults: state.testResults,
+        excludeResultId: existing?.id,
+      }).isUnusual ||
+        (computed.leftFinal !== undefined &&
+          checkResultUnusual({
+            value: computed.leftFinal,
+            athleteId: input.athleteId,
+            testId: input.testId,
+            settings: state.librarySettings,
+            testResults: state.testResults,
+            excludeResultId: existing?.id,
+          }).isUnusual) ||
+        (computed.rightFinal !== undefined &&
+          checkResultUnusual({
+            value: computed.rightFinal,
+            athleteId: input.athleteId,
+            testId: input.testId,
+            settings: state.librarySettings,
+            testResults: state.testResults,
+            excludeResultId: existing?.id,
+          }).isUnusual));
+
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    const ath = state.athletes.find((a) => a.id === input.athleteId);
+    const sessionTestCfg = sess.sessionTests?.find((st) => st.testId === input.testId);
+    const resolvedRoundId = sessionTestCfg
+      ? getEffectiveSessionTestRoundId(sessionTestCfg, sess, test, state.testingRounds)
+      : undefined;
+
+    const isHeld = Boolean(unusual && !input.unusualKeepConfirmed);
+    const nextState: TestResult['state'] =
+      input.submitImmediately && !isHeld ? 'Submitted' : existing?.state === 'Submitted' && !isHeld ? 'Submitted' : 'Draft';
+
+    const record: TestResult = {
+      id: existing?.id ?? uid('res'),
+      origin: 'Session',
+      sessionId: input.sessionId,
+      roundId: resolvedRoundId ?? existing?.roundId,
+      testId: input.testId,
+      testVersion: existing?.testVersion ?? test.version,
+      athleteId: input.athleteId,
+      state: nextState,
+      trials: input.notTestedReason ? [] : input.trials,
+      ratingLevel: input.notTestedReason ? undefined : input.ratingLevel,
+      ratingCriteriaValues: input.notTestedReason ? undefined : input.ratingCriteriaValues,
+      extraMeasureValues: input.notTestedReason ? undefined : input.extraMeasureValues,
+      finalValue: computed.finalValue,
+      leftFinal: computed.leftFinal,
+      rightFinal: computed.rightFinal,
+      notTestedReason: input.notTestedReason,
+      method: input.method,
+      conditions: input.conditions,
+      endedEarly: input.endedEarly,
+      atMaximum: input.atMaximum,
+      performedDate: sess.date,
+      performedTime: input.performedTime ?? existing?.performedTime ?? sess.startTime,
+      comment: input.comment,
+      recordedById: state.activeUserId,
+      recordedByName: actor?.name ?? 'Staff',
+      recordedAt: state.demoClock,
+      unusualFlagged: unusual,
+      unusualDecision: unusual && input.unusualKeepConfirmed ? 'Keep value' : undefined,
+      isHeld,
+      sportUsed:
+        existing?.sportUsed ??
+        (ath ? resolveAthleteSportForResult(ath, sess, state.rosters) : undefined),
+      audit: [
+        ...(existing?.audit ?? []),
+        makeAudit(
+          state,
+          existing ? 'Result Updated' : 'Result Recorded',
+          existing?.finalValue !== undefined ? String(existing.finalValue) : 'Empty',
+          input.notTestedReason ?? (computed.finalValue !== undefined ? String(computed.finalValue) : 'Draft')
+        ),
+      ],
+    };
+
+    const { time } = parseClock(state.demoClock);
+    set((s) => ({
+      testResults: existing
+        ? s.testResults.map((r) => (r.id === existing.id ? record : r))
+        : [...s.testResults, record],
+      libraryTests: s.libraryTests.map((t) =>
+        t.id === test.id && !t.hasResults ? { ...t, hasResults: true } : t
+      ),
+      librarySaveStatus: { state: 'saved', timeLabel: time },
+    }));
+
+    return { ok: true, result: record, isUnusual: unusual };
+  },
+
+  markAbsentAthletesNotTested: (sessionId, testId) => {
+    const state = get();
+    if (!canRecordTestResult(state.activeRole)) {
+      return { ok: false, error: 'Your role cannot record test results.' };
+    }
+    const sess = state.sessions.find((x) => x.id === sessionId);
+    if (!sess) return { ok: false, error: 'Session not found.' };
+    if (!isWithinRecordingWindow(sess, state.demoClock, state.lateEntryRequests, testId)) {
+      return { ok: false, error: 'Recording window has closed for this session.' };
+    }
+    let count = 0;
+    for (const aid of sess.athleteIds) {
+      const att = sess.attendance[aid]?.status;
+      let reason: NotTestedReason | undefined;
+      if (att === 'Absent') reason = 'Absent';
+      else if (att === 'Leave' || att === 'Approved Leave' || att === 'Unfit') {
+        reason = 'Not available to test';
+      }
+      if (!reason) continue;
+
+      const existing = state.testResults.find(
+        (r) =>
+          r.sessionId === sessionId &&
+          r.testId === testId &&
+          r.athleteId === aid &&
+          r.state !== 'Void' &&
+          r.state !== 'Removed' &&
+          !r.supersededById
+      );
+      if (existing) continue;
+      const res = get().saveTestResultDraft({
+        sessionId,
+        testId,
+        athleteId: aid,
+        trials: [],
+        notTestedReason: reason,
+      });
+      if (res.ok) count++;
+    }
+    return { ok: true, count };
+  },
+
+  saveSessionUploadDrafts: (sessionId, rows) => {
+    const state = get();
+    if (!canRecordTestResult(state.activeRole)) {
+      return { ok: false, error: 'Your role cannot record test results.' };
+    }
+    const sess = state.sessions.find((x) => x.id === sessionId);
+    if (!sess) return { ok: false, error: 'Session not found.' };
+    const validRows = rows.filter((r) => r.status !== 'Error');
+    if (validRows.length === 0) {
+      return { ok: false, error: 'No valid rows selected to save.' };
+    }
+
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    let nextResults = [...state.testResults];
+    const touchedTestIds = new Set<string>();
+    let savedCount = 0;
+
+    for (const row of validRows) {
+      if (!isWithinRecordingWindow(sess, state.demoClock, state.lateEntryRequests, row.testId)) {
+        continue;
+      }
+      const test = state.libraryTests.find((t) => t.id === row.testId);
+      if (!test) continue;
+      const existing = nextResults.find(
+        (r) =>
+          r.sessionId === sessionId &&
+          r.testId === row.testId &&
+          r.athleteId === row.athleteId &&
+          r.state !== 'Void' &&
+          r.state !== 'Removed' &&
+          !r.supersededById
+      );
+      // Upload NEVER overwrites a Published result
+      if (existing && existing.state === 'Published') continue;
+
+      const ath = state.athletes.find((a) => a.id === row.athleteId);
+      const stCfg = sess.sessionTests?.find((st) => st.testId === row.testId);
+      const roundId = stCfg
+        ? getEffectiveSessionTestRoundId(stCfg, sess, test, state.testingRounds)
+        : undefined;
+
+      const draftRecord: TestResult = {
+        id: existing?.id ?? uid('res'),
+        origin: 'Session',
+        sessionId,
+        roundId,
+        testId: row.testId,
+        testVersion: test.version,
+        athleteId: row.athleteId,
+        state: 'Draft', // Upload ALWAYS saves Drafts only
+        trials: row.notTestedReason ? [] : row.trials,
+        finalValue: row.finalValue,
+        leftFinal: row.leftFinal,
+        rightFinal: row.rightFinal,
+        notTestedReason: row.notTestedReason,
+        method: row.method,
+        conditions: row.conditions,
+        endedEarly: row.endedEarly,
+        atMaximum: row.atMaximum,
+        performedDate: sess.date,
+        performedTime: row.performedTime ?? sess.startTime,
+        comment: row.comment,
+        recordedById: state.activeUserId,
+        recordedByName: actor?.name ?? 'Staff',
+        recordedAt: state.demoClock,
+        unusualFlagged: Boolean(row.unusualFlagged),
+        isHeld: Boolean(row.unusualFlagged),
+        sportUsed: ath ? resolveAthleteSportForResult(ath, sess, state.rosters) : undefined,
+        audit: [
+          ...(existing?.audit ?? []),
+          makeAudit(
+            state,
+            'Session Upload Draft',
+            existing?.finalValue !== undefined ? String(existing.finalValue) : 'Empty',
+            row.notTestedReason ?? String(row.finalValue ?? 'Draft')
+          ),
+        ],
+      };
+
+      if (existing) {
+        nextResults = nextResults.map((r) => (r.id === existing.id ? draftRecord : r));
+      } else {
+        nextResults.push(draftRecord);
+      }
+      touchedTestIds.add(test.id);
+      savedCount++;
+    }
+
+    const { time } = parseClock(state.demoClock);
+    set((s) => ({
+      lastUndo: captureSnapshot(s, `Save ${savedCount} uploaded draft(s)`),
+      testResults: nextResults,
+      libraryTests: s.libraryTests.map((t) =>
+        touchedTestIds.has(t.id) ? { ...t, hasResults: true } : t
+      ),
+      librarySaveStatus: { state: 'saved', timeLabel: time },
+    }));
+    return { ok: true, savedCount };
+  },
+
+  submitSessionResults: (sessionId, testId) => {
+    const state = get();
+    if (!canRecordTestResult(state.activeRole)) {
+      return { ok: false, error: 'Permission denied.' };
+    }
+    let submittedCount = 0;
+    let heldCount = 0;
+    const nextResults = state.testResults.map((r) => {
+      if (r.sessionId !== sessionId) return r;
+      if (testId && r.testId !== testId) return r;
+      if (r.state !== 'Draft') return r;
+      if (r.isHeld) {
+        heldCount++;
+        return {
+          ...r,
+          state: 'Submitted' as const,
+          audit: [...r.audit, makeAudit(state, 'State', 'Draft', 'Submitted (Held for check)')],
+        };
+      }
+      submittedCount++;
+      return {
+        ...r,
+        state: 'Submitted' as const,
+        audit: [...r.audit, makeAudit(state, 'State', 'Draft', 'Submitted')],
+      };
+    });
+    set({
+      lastUndo: captureSnapshot(state, 'Submit session results'),
+      testResults: nextResults,
+    });
+    return { ok: true, submittedCount, heldCount };
+  },
+
+  resolveUnusualResult: (
+    resultId,
+    decision,
+    updatedTrials,
+    updatedRatingLevel,
+    updatedRatingCriteriaValues
+  ) => {
+    const state = get();
+    if (!canRecordTestResult(state.activeRole) && !canPublishRound(state.activeRole)) {
+      return { ok: false, error: 'Permission denied.' };
+    }
+    const target = state.testResults.find((r) => r.id === resultId);
+    if (!target) return { ok: false, error: 'Result not found.' };
+    if (target.state === 'Published') {
+      return { ok: false, error: 'Published results must be corrected via Correct.' };
+    }
+    const test = state.libraryTests.find((t) => t.id === target.testId);
+    if (!test) return { ok: false, error: 'Test not found.' };
+
+    if (decision === 'Keep value') {
+      set((s) => ({
+        testResults: s.testResults.map((r) =>
+          r.id === resultId
+            ? {
+                ...r,
+                isHeld: false,
+                unusualDecision: 'Keep value',
+                audit: [
+                  ...r.audit,
+                  makeAudit(s, 'Unusual check', 'Held', 'Keep value confirmed'),
+                ],
+              }
+            : r
+        ),
+      }));
+      return { ok: true };
+    }
+
+    const trials = updatedTrials ?? target.trials;
+    for (const tr of trials) {
+      if (test.sides === 'Left & Right') {
+        const eL = validateValueAgainstTestBounds(tr.leftValue, test);
+        if (eL) return { ok: false, error: eL };
+        const eR = validateValueAgainstTestBounds(tr.rightValue, test);
+        if (eR) return { ok: false, error: eR };
+      } else {
+        const e = validateValueAgainstTestBounds(tr.value, test);
+        if (e) return { ok: false, error: e };
+      }
+    }
+    const computed = computeFinalValuesFromResult(
+      trials,
+      test,
+      updatedRatingCriteriaValues ?? target.ratingCriteriaValues,
+      updatedRatingLevel ?? target.ratingLevel
+    );
+    const stillUnusual = checkResultUnusual({
+      value: computed.finalValue,
+      athleteId: target.athleteId,
+      testId: target.testId,
+      settings: state.librarySettings,
+      testResults: state.testResults,
+      excludeResultId: resultId,
+    }).isUnusual;
+
+    set((s) => ({
+      testResults: s.testResults.map((r) =>
+        r.id === resultId
+          ? {
+              ...r,
+              trials,
+              ratingLevel: updatedRatingLevel ?? r.ratingLevel,
+              ratingCriteriaValues: updatedRatingCriteriaValues ?? r.ratingCriteriaValues,
+              finalValue: computed.finalValue,
+              leftFinal: computed.leftFinal,
+              rightFinal: computed.rightFinal,
+              unusualFlagged: stillUnusual,
+              unusualDecision: stillUnusual ? undefined : 'Corrected',
+              isHeld: stillUnusual,
+              audit: [
+                ...r.audit,
+                makeAudit(
+                  s,
+                  'Unusual value corrected',
+                  String(r.finalValue ?? ''),
+                  String(computed.finalValue ?? '')
+                ),
+              ],
+            }
+          : r
+      ),
+    }));
+    return { ok: true };
+  },
+
+  publishResults: ({ resultIds, benchmarkOverrides = {}, sportOverrides = {} }) => {
+    const state = get();
+    if (!canPublishRound(state.activeRole)) {
+      return { ok: false, error: 'Your active role cannot publish test results.' };
+    }
+    const idSet = new Set(resultIds);
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    const { date: today } = parseClock(state.demoClock);
+    const notifiedAthleteIds = new Set<string>();
+    let publishedCount = 0;
+
+    const nextResults = state.testResults.map((r) => {
+      if (!idSet.has(r.id)) return r;
+      const test = state.libraryTests.find((t) => t.id === r.testId);
+      if (!test || !isResultReadyToPublish(r, test)) return r;
+      const ath = state.athletes.find((a) => a.id === r.athleteId);
+      if (!ath) return r;
+      const sess = r.sessionId ? state.sessions.find((s) => s.id === r.sessionId) : undefined;
+      const sportUsed =
+        sportOverrides[r.id] ?? r.sportUsed ?? resolveAthleteSportForResult(ath, sess, state.rosters);
+
+      const bmId = benchmarkOverrides[r.id];
+      const benchmark = bmId
+        ? state.libraryBenchmarks.find((b) => b.id === bmId && b.state === 'Approved')
+        : getDefaultBenchmarkForTest(test.id, state.libraryBenchmarks);
+
+      const evalRes = r.notTestedReason
+        ? { level: 'Not tested', benchmarkIdUsed: undefined }
+        : evaluateResultAgainstBenchmark({
+            finalValue: r.finalValue,
+            athlete: ath,
+            sport: sportUsed,
+            benchmark,
+            test,
+          });
+
+      const refDate = r.performedDate ?? today;
+      const bmSnap = computeBodyMassSnapshot({
+        athleteId: ath.id,
+        referenceDate: refDate,
+        testResults: state.testResults,
+        libraryTests: state.libraryTests,
+      });
+
+      notifiedAthleteIds.add(ath.id);
+      publishedCount++;
+
+      return {
+        ...r,
+        state: 'Published' as const,
+        publishedById: state.activeUserId,
+        publishedByName: actor?.name ?? 'Staff',
+        publishedAt: state.demoClock,
+        sportUsed,
+        benchmarkIdUsed: evalRes.benchmarkIdUsed,
+        benchmarkLevel: evalRes.level,
+        bodyMassSnapshotKg: bmSnap.kg ?? undefined,
+        bodyMassSnapshotNote: bmSnap.note,
+        audit: [
+          ...r.audit,
+          makeAudit(state, 'Result Published', r.state, 'Published'),
+        ],
+      };
+    });
+
+    if (publishedCount === 0) {
+      return {
+        ok: false,
+        error: 'No ready, unheld Submitted results were selected to publish.',
+      };
+    }
+
+    // One neutral notification per affected athlete (no numbers, no reasons)
+    const newNotifs: AppNotification[] = [];
+    for (const athId of notifiedAthleteIds) {
+      const athUser = state.users.find((u) => u.athleteId === athId);
+      if (athUser) {
+        newNotifs.push({
+          id: uid('notif'),
+          targetUserId: athUser.id,
+          targetRole: 'Athlete',
+          message: 'New test result published in Sports Science Library.',
+          createdAt: state.demoClock,
+          read: false,
+        });
+      }
+    }
+
+    set((s) => ({
+      lastUndo: captureSnapshot(s, `Publish ${publishedCount} result(s)`),
+      testResults: nextResults,
+      notifications: newNotifs.length > 0 ? [...newNotifs, ...s.notifications] : s.notifications,
+    }));
+
+    return { ok: true, publishedCount };
+  },
+
+  correctPublishedResult: (resultId, input, reason) => {
+    const state = get();
+    if (!canPublishRound(state.activeRole)) {
+      return { ok: false, error: 'Your role cannot correct published results.' };
+    }
+    if (!reason || reason.trim().length < 5) {
+      return { ok: false, error: 'Enter a correction reason of at least 5 characters.' };
+    }
+    const orig = state.testResults.find((r) => r.id === resultId);
+    if (!orig || orig.state !== 'Published' || orig.supersededById) {
+      return { ok: false, error: 'Only an active Published result can be corrected.' };
+    }
+    if (
+      !isResultWithinEditWindow(orig, state.sessions, state.demoClock, state.lateEntryRequests)
+    ) {
+      return {
+        ok: false,
+        error: 'The 7-day window has closed. Request a post-window correction from Admin.',
+      };
+    }
+    const test = state.libraryTests.find((t) => t.id === orig.testId);
+    const ath = state.athletes.find((a) => a.id === orig.athleteId);
+    if (!test || !ath) return { ok: false, error: 'Test or athlete not found.' };
+
+    for (const tr of input.trials) {
+      if (test.sides === 'Left & Right') {
+        const eL = validateValueAgainstTestBounds(tr.leftValue, test);
+        if (eL) return { ok: false, error: eL };
+        const eR = validateValueAgainstTestBounds(tr.rightValue, test);
+        if (eR) return { ok: false, error: eR };
+      } else {
+        const e = validateValueAgainstTestBounds(tr.value, test);
+        if (e) return { ok: false, error: e };
+      }
+    }
+
+    const computed = computeFinalValuesFromResult(
+      input.trials,
+      test,
+      input.ratingCriteriaValues,
+      input.ratingLevel
+    );
+    const bm = orig.benchmarkIdUsed
+      ? state.libraryBenchmarks.find((b) => b.id === orig.benchmarkIdUsed)
+      : getDefaultBenchmarkForTest(test.id, state.libraryBenchmarks);
+    const sport = orig.sportUsed ?? ath.mainSport;
+    const evalRes = evaluateResultAgainstBenchmark({
+      finalValue: computed.finalValue,
+      athlete: ath,
+      sport,
+      benchmark: bm,
+      test,
+    });
+    const bmSnap = computeBodyMassSnapshot({
+      athleteId: ath.id,
+      referenceDate: orig.performedDate ?? parseClock(state.demoClock).date,
+      testResults: state.testResults,
+      libraryTests: state.libraryTests,
+    });
+
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    const newId = uid('res');
+    const newVersion: TestResult = {
+      ...orig,
+      id: newId,
+      trials: input.trials,
+      ratingLevel: input.ratingLevel,
+      ratingCriteriaValues: input.ratingCriteriaValues,
+      finalValue: computed.finalValue,
+      leftFinal: computed.leftFinal,
+      rightFinal: computed.rightFinal,
+      comment: input.comment ?? orig.comment,
+      correctedFromId: orig.id,
+      supersededById: undefined,
+      correctionReason: reason.trim(),
+      publishedById: state.activeUserId,
+      publishedByName: actor?.name ?? 'Staff',
+      publishedAt: state.demoClock,
+      benchmarkIdUsed: evalRes.benchmarkIdUsed,
+      benchmarkLevel: evalRes.level,
+      bodyMassSnapshotKg: bmSnap.kg ?? undefined,
+      bodyMassSnapshotNote: bmSnap.note,
+      audit: [
+        makeAudit(
+          state,
+          'Published Correction',
+          String(orig.finalValue ?? ''),
+          String(computed.finalValue ?? ''),
+          reason.trim()
+        ),
+      ],
+    };
+
+    // Original stays immutable with supersededById pointing to newVersion
+    set((s) => ({
+      lastUndo: captureSnapshot(s, 'Correct published result'),
+      testResults: [
+        ...s.testResults.map((r) =>
+          r.id === orig.id ? { ...r, supersededById: newId } : r
+        ),
+        newVersion,
+      ],
+    }));
+    return { ok: true, newResultId: newId };
+  },
+
+  voidPublishedResult: (resultId, reason) => {
+    const state = get();
+    if (!canPublishRound(state.activeRole)) {
+      return { ok: false, error: 'Permission denied.' };
+    }
+    if (!reason || reason.trim().length < 5) {
+      return { ok: false, error: 'Enter a void reason of at least 5 characters.' };
+    }
+    const orig = state.testResults.find((r) => r.id === resultId);
+    if (!orig || orig.state !== 'Published' || orig.supersededById) {
+      return { ok: false, error: 'Only an active Published result can be voided.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    set((s) => ({
+      lastUndo: captureSnapshot(s, 'Void published result'),
+      testResults: s.testResults.map((r) =>
+        r.id === resultId
+          ? {
+              ...r,
+              state: 'Void',
+              voidReason: reason.trim(),
+              voidedById: s.activeUserId,
+              voidedByName: actor?.name ?? 'Staff',
+              voidedAt: s.demoClock,
+              audit: [
+                ...r.audit,
+                makeAudit(s, 'Result State', 'Published', 'Void', reason.trim()),
+              ],
+            }
+          : r
+      ),
+    }));
+    return { ok: true };
+  },
+
+  removeAndRestrictResult: (resultId, reason) => {
+    const state = get();
+    if (!canManageLibrarySettings(state.activeRole)) {
+      return { ok: false, error: 'Only an Admin can remove and restrict a result.' };
+    }
+    if (!reason || reason.trim().length < 5) {
+      return { ok: false, error: 'Enter a restriction reason of at least 5 characters.' };
+    }
+    const orig = state.testResults.find((r) => r.id === resultId);
+    if (!orig || orig.state === 'Removed') {
+      return { ok: false, error: 'Result not found or already restricted.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    set((s) => ({
+      lastUndo: captureSnapshot(s, 'Remove and restrict result'),
+      testResults: s.testResults.map((r) =>
+        r.id === resultId
+          ? {
+              ...r,
+              state: 'Removed',
+              restrictedReason: reason.trim(),
+              restrictedById: s.activeUserId,
+              restrictedByName: actor?.name ?? 'Admin',
+              restrictedAt: s.demoClock,
+              audit: [
+                ...r.audit,
+                makeAudit(s, 'Restricted', orig.state, 'Removed', reason.trim()),
+              ],
+            }
+          : r
+      ),
+    }));
+    return { ok: true };
+  },
+
+  restoreRestrictedResult: (resultId, reason) => {
+    const state = get();
+    if (!canManageLibrarySettings(state.activeRole)) {
+      return { ok: false, error: 'Only an Admin can restore restricted records.' };
+    }
+    if (!reason || reason.trim().length < 5) {
+      return { ok: false, error: 'Enter a restoration reason of at least 5 characters.' };
+    }
+    const target = state.testResults.find((r) => r.id === resultId && r.state === 'Removed');
+    if (!target) return { ok: false, error: 'Restricted record not found.' };
+    set((s) => ({
+      lastUndo: captureSnapshot(s, 'Restore restricted record'),
+      testResults: s.testResults.map((r) =>
+        r.id === resultId
+          ? {
+              ...r,
+              state: 'Published',
+              audit: [
+                ...r.audit,
+                makeAudit(s, 'Restored', 'Removed', 'Published', reason.trim()),
+              ],
+            }
+          : r
+      ),
+    }));
+    return { ok: true };
+  },
+
+  requestLateEntry: (sessionId, testId, reason) => {
+    const state = get();
+    if (!canRecordTestResult(state.activeRole)) {
+      return { ok: false, error: 'Your role cannot request late entry.' };
+    }
+    if (!reason || reason.trim().length < 5) {
+      return { ok: false, error: 'Enter a reason of at least 5 characters.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    const requestId = uid('late-req');
+    const req: LateEntryRequest = {
+      id: requestId,
+      sessionId,
+      testId,
+      requestedById: state.activeUserId,
+      requestedByName: actor?.name ?? 'Staff',
+      requestedAt: state.demoClock,
+      reason: reason.trim(),
+      status: 'Pending',
+    };
+    const notif: AppNotification = {
+      id: uid('notif'),
+      targetRole: 'Admin',
+      sessionId,
+      message: `Late entry request submitted for testing session.`,
+      createdAt: state.demoClock,
+      read: false,
+    };
+    set((s) => ({
+      lateEntryRequests: [req, ...s.lateEntryRequests],
+      notifications: [notif, ...s.notifications],
+    }));
+    return { ok: true, requestId };
+  },
+
+  decideLateEntryRequest: (requestId, approve, reason) => {
+    const state = get();
+    if (!canManageLibrarySettings(state.activeRole)) {
+      return { ok: false, error: 'Only an Admin can decide late entry requests.' };
+    }
+    if (!reason || reason.trim().length < 5) {
+      return { ok: false, error: 'Enter a decision reason of at least 5 characters.' };
+    }
+    const req = state.lateEntryRequests.find((r) => r.id === requestId);
+    if (!req || req.status !== 'Pending') {
+      return { ok: false, error: 'Pending late entry request not found.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    set((s) => ({
+      lateEntryRequests: s.lateEntryRequests.map((r) =>
+        r.id === requestId
+          ? {
+              ...r,
+              status: approve ? 'Approved' : 'Rejected',
+              decidedById: s.activeUserId,
+              decidedByName: actor?.name ?? 'Admin',
+              decidedAt: s.demoClock,
+              decisionReason: reason.trim(),
+            }
+          : r
+      ),
+      notifications: [
+        {
+          id: uid('notif'),
+          targetUserId: req.requestedById,
+          sessionId: req.sessionId,
+          message: approve
+            ? 'Your late entry request was approved.'
+            : 'Your late entry request was rejected.',
+          createdAt: s.demoClock,
+          read: false,
+        },
+        ...s.notifications,
+      ],
+    }));
+    return { ok: true };
+  },
+
+  requestPostWindowCorrection: (resultId, proposedTrials, proposedFinalValue, reason) => {
+    const state = get();
+    if (!canRecordTestResult(state.activeRole) && !canPublishRound(state.activeRole)) {
+      return { ok: false, error: 'Your role cannot request a correction.' };
+    }
+    if (!reason || reason.trim().length < 5) {
+      return { ok: false, error: 'Enter a correction reason of at least 5 characters.' };
+    }
+    const res = state.testResults.find((r) => r.id === resultId);
+    if (!res || res.state !== 'Published') {
+      return { ok: false, error: 'Only Published results can be corrected.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    const requestId = uid('corr-req');
+    const req: PostWindowCorrectionRequest = {
+      id: requestId,
+      resultId,
+      requestedById: state.activeUserId,
+      requestedByName: actor?.name ?? 'Staff',
+      requestedAt: state.demoClock,
+      reason: reason.trim(),
+      proposedTrials,
+      proposedFinalValue,
+      status: 'Pending',
+    };
+    set((s) => ({
+      correctionRequests: [req, ...s.correctionRequests],
+      notifications: [
+        {
+          id: uid('notif'),
+          targetRole: 'Admin',
+          message: 'Post-window result correction request awaiting Admin review.',
+          createdAt: s.demoClock,
+          read: false,
+        },
+        ...s.notifications,
+      ],
+    }));
+    return { ok: true, requestId };
+  },
+
+  decidePostWindowCorrection: (requestId, approve, reason) => {
+    const state = get();
+    if (!canManageLibrarySettings(state.activeRole)) {
+      return { ok: false, error: 'Only an Admin can approve post-window corrections.' };
+    }
+    if (!reason || reason.trim().length < 5) {
+      return { ok: false, error: 'Enter a decision reason of at least 5 characters.' };
+    }
+    const req = state.correctionRequests.find((r) => r.id === requestId);
+    if (!req || req.status !== 'Pending') {
+      return { ok: false, error: 'Pending correction request not found.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    let nextResults = state.testResults;
+
+    if (approve) {
+      const orig = state.testResults.find((r) => r.id === req.resultId);
+      if (orig && orig.state === 'Published' && !orig.supersededById) {
+        const test = state.libraryTests.find((t) => t.id === orig.testId);
+        const ath = state.athletes.find((a) => a.id === orig.athleteId);
+        const propTrials = req.proposedTrials ?? orig.trials;
+        const computed = test
+          ? computeFinalValuesFromResult(propTrials, test)
+          : { finalValue: req.proposedFinalValue };
+        const finalVal = req.proposedFinalValue ?? computed.finalValue;
+        const bm = orig.benchmarkIdUsed
+          ? state.libraryBenchmarks.find((b) => b.id === orig.benchmarkIdUsed)
+          : test
+          ? getDefaultBenchmarkForTest(test.id, state.libraryBenchmarks)
+          : undefined;
+        const evalRes =
+          ath && test
+            ? evaluateResultAgainstBenchmark({
+                finalValue: finalVal,
+                athlete: ath,
+                sport: orig.sportUsed ?? ath.mainSport,
+                benchmark: bm,
+                test,
+              })
+            : { level: orig.benchmarkLevel, benchmarkIdUsed: orig.benchmarkIdUsed };
+
+        const newId = uid('res');
+        const newVersion: TestResult = {
+          ...orig,
+          id: newId,
+          trials: propTrials,
+          finalValue: finalVal,
+          leftFinal: computed.leftFinal,
+          rightFinal: computed.rightFinal,
+          correctedFromId: orig.id,
+          supersededById: undefined,
+          correctionReason: `${req.reason} (Admin approved: ${reason.trim()})`,
+          publishedById: state.activeUserId,
+          publishedByName: actor?.name ?? 'Admin',
+          publishedAt: state.demoClock,
+          benchmarkIdUsed: evalRes.benchmarkIdUsed,
+          benchmarkLevel: evalRes.level,
+          audit: [
+            makeAudit(
+              state,
+              'Post-Window Correction Approved',
+              String(orig.finalValue ?? ''),
+              String(finalVal ?? ''),
+              reason.trim()
+            ),
+          ],
+        };
+        nextResults = [
+          ...state.testResults.map((r) =>
+            r.id === orig.id ? { ...r, supersededById: newId } : r
+          ),
+          newVersion,
+        ];
+      }
+    }
+
+    set((s) => ({
+      lastUndo: captureSnapshot(s, 'Decide post-window correction'),
+      testResults: nextResults,
+      correctionRequests: s.correctionRequests.map((r) =>
+        r.id === requestId
+          ? {
+              ...r,
+              status: approve ? 'Approved' : 'Rejected',
+              decidedById: s.activeUserId,
+              decidedByName: actor?.name ?? 'Admin',
+              decidedAt: s.demoClock,
+              decisionReason: reason.trim(),
+            }
+          : r
+      ),
+      notifications: [
+        {
+          id: uid('notif'),
+          targetUserId: req.requestedById,
+          message: approve
+            ? 'Your post-window correction request was approved.'
+            : 'Your post-window correction request was rejected.',
+          createdAt: s.demoClock,
+          read: false,
+        },
+        ...s.notifications,
+      ],
+    }));
+    return { ok: true };
+  },
+
+  publishImportedResultsBatch: (fileName, rows) => {
+    const state = get();
+    if (!canImportLibrary(state.activeRole)) {
+      return { ok: false, error: 'Only an Admin can import past results.' };
+    }
+    const eligible = rows.filter(
+      (r) =>
+        r.status !== 'Skipped' &&
+        r.mappedTestId &&
+        r.value !== undefined &&
+        Number.isFinite(r.value)
+    );
+    if (eligible.length === 0) {
+      return { ok: false, error: 'No eligible rows to import.' };
+    }
+
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    const batchId = uid('batch');
+    const createdResults: TestResult[] = [];
+    const touchedTestIds = new Set<string>();
+
+    for (const row of eligible) {
+      const test = state.libraryTests.find((t) => t.id === row.mappedTestId);
+      const ath = state.athletes.find((a) => a.id === row.athleteId);
+      if (!test || !ath) continue;
+
+      const bm = getDefaultBenchmarkForTest(test.id, state.libraryBenchmarks);
+      const sportUsed = row.sport ?? ath.mainSport;
+      const evalRes = evaluateResultAgainstBenchmark({
+        finalValue: row.value,
+        athlete: ath,
+        sport: sportUsed,
+        benchmark: bm,
+        test,
+      });
+
+      const resId = uid('res-imp');
+      touchedTestIds.add(test.id);
+      createdResults.push({
+        id: resId,
+        origin: 'Imported',
+        importBatchId: batchId,
+        testId: test.id,
+        testVersion: test.version,
+        athleteId: ath.id,
+        state: 'Published',
+        trials: [{ trialIndex: 1, value: row.value }],
+        finalValue: row.value,
+        performedDate: row.performedDate,
+        comment: row.comment,
+        recordedById: state.activeUserId,
+        recordedByName: actor?.name ?? 'Admin',
+        recordedAt: state.demoClock,
+        publishedById: state.activeUserId,
+        publishedByName: actor?.name ?? 'Admin',
+        publishedAt: state.demoClock,
+        sportUsed,
+        benchmarkIdUsed: evalRes.benchmarkIdUsed,
+        benchmarkLevel: evalRes.level,
+        audit: [
+          makeAudit(
+            state,
+            'Past Result Imported',
+            'None',
+            `${row.value} ${test.unit}`,
+            `Imported from ${fileName}`
+          ),
+        ],
+      });
+    }
+
+    const batch: ImportBatch = {
+      id: batchId,
+      fileName,
+      importedById: state.activeUserId,
+      importedByName: actor?.name ?? 'Admin',
+      importedAt: state.demoClock,
+      resultIds: createdResults.map((r) => r.id),
+      rowCount: createdResults.length,
+      undone: false,
+    };
+
+    set((s) => ({
+      lastUndo: captureSnapshot(s, `Import ${createdResults.length} past result(s)`),
+      testResults: [...s.testResults, ...createdResults],
+      importBatches: [batch, ...s.importBatches],
+      libraryTests: s.libraryTests.map((t) =>
+        touchedTestIds.has(t.id) ? { ...t, hasResults: true } : t
+      ),
+    }));
+    return { ok: true, batchId, count: createdResults.length };
+  },
+
+  undoImportBatch: (batchId, reason) => {
+    const state = get();
+    if (!canImportLibrary(state.activeRole)) {
+      return { ok: false, error: 'Only an Admin can undo an import batch.' };
+    }
+    if (!reason || reason.trim().length < 5) {
+      return { ok: false, error: 'Enter a reason of at least 5 characters.' };
+    }
+    const batch = state.importBatches.find((b) => b.id === batchId);
+    if (!batch || batch.undone) {
+      return { ok: false, error: 'Import batch not found or already undone.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    const idSet = new Set(batch.resultIds);
+    set((s) => ({
+      lastUndo: captureSnapshot(s, `Undo import ${batch.fileName}`),
+      importBatches: s.importBatches.map((b) =>
+        b.id === batchId
+          ? {
+              ...b,
+              undone: true,
+              undoneAt: s.demoClock,
+              undoneByName: actor?.name ?? 'Admin',
+              undoReason: reason.trim(),
+            }
+          : b
+      ),
+      testResults: s.testResults.map((r) =>
+        idSet.has(r.id)
+          ? {
+              ...r,
+              state: 'Void',
+              voidReason: `Import batch undone: ${reason.trim()}`,
+              voidedById: s.activeUserId,
+              voidedByName: actor?.name ?? 'Admin',
+              voidedAt: s.demoClock,
+              audit: [
+                ...r.audit,
+                makeAudit(s, 'Import Undone', 'Published', 'Void', reason.trim()),
+              ],
+            }
+          : r
+      ),
+    }));
+    return { ok: true };
+  },
+
+  applyBenchmarkRecheck: (testId, benchmarkId, resultIds) => {
+    const state = get();
+    if (!canManageLibrarySettings(state.activeRole)) {
+      return { ok: false, error: 'Only an Admin can re-check past results.' };
+    }
+    const test = state.libraryTests.find((t) => t.id === testId);
+    const benchmark = state.libraryBenchmarks.find(
+      (b) => b.id === benchmarkId && b.testId === testId && b.state === 'Approved'
+    );
+    if (!test || !benchmark) {
+      return { ok: false, error: 'Select an Approved benchmark for this test.' };
+    }
+    const idSet = new Set(resultIds);
+    let updatedCount = 0;
+
+    const nextResults = state.testResults.map((r) => {
+      if (!idSet.has(r.id)) return r;
+      if (r.state !== 'Published' || r.supersededById || r.notTestedReason) return r;
+      const ath = state.athletes.find((a) => a.id === r.athleteId);
+      if (!ath) return r;
+      const evalRes = evaluateResultAgainstBenchmark({
+        finalValue: r.finalValue,
+        athlete: ath,
+        sport: r.sportUsed ?? ath.mainSport,
+        benchmark,
+        test,
+      });
+      updatedCount++;
+      return {
+        ...r,
+        benchmarkIdUsed: evalRes.benchmarkIdUsed,
+        benchmarkLevel: evalRes.level,
+        audit: [
+          ...r.audit,
+          makeAudit(
+            state,
+            'Re-check Past Results',
+            r.benchmarkLevel ?? 'None',
+            `${evalRes.level} (${benchmark.name})`
+          ),
+        ],
+      };
+    });
+
+    set({
+      lastUndo: captureSnapshot(state, `Re-check ${updatedCount} past results`),
+      testResults: nextResults,
+    });
+    return { ok: true, updatedCount };
+  },
 }));

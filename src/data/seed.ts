@@ -12,6 +12,7 @@ import type {
   Programme,
   ReturnPlanStage,
   Roster,
+  SessionTestConfig,
   SessionType,
   TrainingSession,
   UserPerson,
@@ -1130,6 +1131,7 @@ export function createSeedData(): SeedState {
       collectLoad?: boolean;
       plannedEffort?: number;
       substitutes?: TrainingSession['substitutes'];
+      sessionTests?: SessionTestConfig[];
     }
   ) => {
     const mins = formatDurationMins(startTime, endTime);
@@ -1285,6 +1287,7 @@ export function createSeedData(): SeedState {
       notConductedNote: options?.notConductedNote,
       notes: isPast ? 'Session completed as planned. Key tactical cues logged.' : '',
       attendance,
+      sessionTests: options?.sessionTests,
       audit: [],
     });
   };
@@ -1388,6 +1391,18 @@ export function createSeedData(): SeedState {
               // "No planned sessions to compare" alongside his addedAfterStart load outside comparison.
               athleteIdsOverride: athRoster.athleteIds.filter((id) => id !== 'ath-pranav'),
               supervisorRole: 'Coach',
+            }
+          : d === -13
+          ? {
+              supervisorRole: 'Coach',
+              sessionTests: [
+                {
+                  id: 'st-oct-ath-50m',
+                  testId: 'test-org-50m',
+                  order: 0,
+                  roundLink: { roundId: 'round-oct-base' },
+                },
+              ],
             }
           : { supervisorRole: 'Coach' }
       );
@@ -1574,6 +1589,9 @@ export function createSeedData(): SeedState {
       createdByRole: 'Coach',
       collectLoad: true,
       plannedEffort: 6,
+      sessionTests: [
+        { id: 'st-bad-fw', testId: 'test-org-footwork-rating', order: 0 },
+      ],
     }
   );
   createHistoricalSession(
@@ -1676,6 +1694,82 @@ export function createSeedData(): SeedState {
       plannedEffort: 4,
     }
   );
+
+  // Stage 2 Combine Testing Sessions (October Baseline + Today's 24-Athlete Baseline Combine)
+  const active24Ids = athletes.filter((a) => a.status !== 'Deactivated').slice(0, 24).map((a) => a.id);
+
+  createHistoricalSession(
+    'sess-oct-combine',
+    'October Centre Baseline Combine',
+    'Assessment/Testing',
+    fbRoster,
+    'venue-track',
+    'user-analyst',
+    addDays(TODAY_DATE, -14),
+    '08:00',
+    '09:30',
+    'prog-fb-pre',
+    {
+      athleteIdsOverride: active24Ids,
+      supervisorIdsOverride: ['user-analyst', 'user-bio'],
+      supervisorRole: 'Performance Analyst',
+      createdById: 'user-anil',
+      createdByRole: 'Admin',
+      collectLoad: false,
+      sessionTests: [
+        { id: 'st-oct-cmj', testId: 'test-org-cmj', order: 0, roundLink: { roundId: 'round-oct-base' } },
+        { id: 'st-oct-50m', testId: 'test-org-50m', order: 1, roundLink: { roundId: 'round-oct-base' } },
+        { id: 'st-oct-bm', testId: 'test-org-bodymass', order: 2, roundLink: { roundId: 'round-oct-base' } },
+      ],
+    }
+  );
+
+  createHistoricalSession(
+    'sess-tue-combine',
+    'November Centre Testing Combine',
+    'Assessment/Testing',
+    fbRoster,
+    'venue-track',
+    'user-analyst',
+    TODAY_DATE,
+    '07:00',
+    '08:30',
+    'prog-fb-pre',
+    {
+      athleteIdsOverride: active24Ids,
+      supervisorIdsOverride: ['user-analyst', 'user-bio'],
+      supervisorRole: 'Performance Analyst',
+      createdById: 'user-anil',
+      createdByRole: 'Admin',
+      collectLoad: false,
+      sessionTests: [
+        { id: 'st-tue-cmj', testId: 'test-org-cmj', order: 0, roundLink: { roundId: 'round-nov-baseline' } },
+        { id: 'st-tue-sr', testId: 'test-org-sit-reach', order: 1, roundLink: { roundId: 'round-nov-baseline' } },
+        { id: 'st-tue-50m', testId: 'test-org-50m', order: 2, roundLink: { roundId: 'round-nov-baseline' } },
+      ],
+    }
+  );
+  const tueCombineSess = sessions.find((s) => s.id === 'sess-tue-combine');
+  if (tueCombineSess) {
+    active24Ids.forEach((aid) => {
+      if (aid === 'ath-aditya') {
+        tueCombineSess.attendance[aid] = {
+          athleteId: aid,
+          status: 'Approved Leave',
+          reason: 'Away on external university schedule',
+          markedById: 'user-analyst',
+          markedAt: `${TODAY_DATE}T07:05`,
+        };
+      } else {
+        tueCombineSess.attendance[aid] = {
+          athleteId: aid,
+          status: 'Present',
+          markedById: 'user-analyst',
+          markedAt: `${TODAY_DATE}T07:05`,
+        };
+      }
+    });
+  }
 
   // 2. ONGOING right now (08:15-09:45) at Indoor Hall! (Riya Menon is here -> overlaps private Psych at 09:00!)
   createHistoricalSession(
@@ -1919,7 +2013,12 @@ export function createSeedData(): SeedState {
     '16:00',
     '17:30',
     'prog-ath-ongoing',
-    { supervisorRole: 'Coach' }
+    {
+      supervisorRole: 'Coach',
+      sessionTests: [
+        { id: 'st-wed-50m', testId: 'test-org-50m', order: 0, roundLink: { roundId: 'round-nov-baseline' } },
+      ],
+    }
   );
 
   // Visible Physio rehab session tomorrow (NOT private — Rehab is visible!)
@@ -3543,7 +3642,7 @@ export function createSeedData(): SeedState {
     loadPlanUpperPct: 120,
   };
 
-  const librarySeed = createLibrarySeedData();
+  const librarySeed = createLibrarySeedData(athletes, TODAY_DATE);
 
   return {
     users,

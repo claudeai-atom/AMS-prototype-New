@@ -1,7 +1,10 @@
+import * as XLSX from 'xlsx';
 import type {
+  Athlete,
   BenchmarkBand,
   BenchmarkForm,
   BenchmarkRow,
+  LateEntryRequest,
   LibraryAgeGroup,
   LibraryBattery,
   LibraryBenchmark,
@@ -11,10 +14,19 @@ import type {
   LibraryTestDirection,
   LibraryTestDomain,
   LibraryTestType,
+  NotTestedReason,
+  ResultTrial,
   Role,
+  Roster,
   RosterSport,
+  SessionTestConfig,
+  TestingRound,
+  TestResult,
+  TrainingSession,
 } from '../types/ams';
-import { ROSTER_SPORTS } from '../types/ams';
+import { NOT_TESTED_REASONS, ROSTER_SPORTS } from '../types/ams';
+import { isRehabSession, isSessionPrivate } from './privacy';
+import { addDays, parseClock, timeToMinutes } from './utils';
 
 // ==========================================
 // Permission helpers (Stages 1 - 3)
@@ -67,13 +79,7 @@ export function canPublishRound(role: Role): boolean {
 }
 
 export function canImportLibrary(role: Role): boolean {
-  return (
-    role === 'Admin' ||
-    role === 'Performance Analyst' ||
-    role === 'Biomechanist' ||
-    role === 'S&C Coach' ||
-    role === 'Nutritionist'
-  );
+  return role === 'Admin';
 }
 
 export function canExportLibraryCsv(role: Role): boolean {
@@ -885,3 +891,1269 @@ export function formatCsvCell(val: unknown): string {
   }
   return s;
 }
+
+// ==========================================
+// Stage 2: Session tests, recording window, round linking & results
+// ==========================================
+
+export function canSessionHaveTests(session: TrainingSession): boolean {
+  if (isSessionPrivate(session) || session.type === 'Psychology') return false;
+  if (isRehabSession(session)) return false;
+  return true;
+}
+
+export function getSessionRecordingWindowEndDate(session: TrainingSession): string {
+  return addDays(session.date, 7);
+}
+
+export function isWithinRecordingWindow(
+  session: TrainingSession,
+  demoClock: string,
+  lateRequests: LateEntryRequest[] = [],
+  testId?: string
+): boolean {
+  if (hasApprovedLateEntry(session.id, testId, lateRequests)) return true;
+  const { date: today, time: nowTime } = parseClock(demoClock);
+  const startKey = `${session.date}T${session.startTime}`;
+  const nowKey = `${today}T${nowTime}`;
+  const endDate = getSessionRecordingWindowEndDate(session);
+  const closeKey = `${endDate}T23:59`;
+  return nowKey >= startKey && nowKey <= closeKey;
+}
+
+export function isSessionTooEarlyToRecord(session: TrainingSession, demoClock: string): boolean {
+  const { date: today, time: nowTime } = parseClock(demoClock);
+  return `${today}T${nowTime}` < `${session.date}T${session.startTime}`;
+}
+
+export function isValidPerformedTimeInSession(
+  timeStr: string,
+  session: TrainingSession
+): boolean {
+  if (!/^\d{2}:\d{2}$/.test(timeStr)) return false;
+  const t = timeToMinutes(timeStr);
+  const start = timeToMinutes(session.startTime);
+  const end = timeToMinutes(session.endTime);
+  return t >= start && t <= end;
+}
+
+export function hasApprovedLateEntry(
+  sessionId: string,
+  testId: string | undefined,
+  lateRequests: LateEntryRequest[]
+): boolean {
+  return lateRequests.some(
+    (r) =>
+      r.sessionId === sessionId &&
+      r.status === 'Approved' &&
+      (!testId || r.testId === testId || r.testId === 'ALL')
+  );
+}
+
+export function isResultWithinEditWindow(
+  result: TestResult,
+  sessions: TrainingSession[],
+  demoClock: string,
+  lateRequests: LateEntryRequest[] = []
+): boolean {
+  if (result.origin === 'Imported') return false;
+  if (!result.sessionId) return false;
+  const sess = sessions.find((s) => s.id === result.sessionId);
+  if (!sess) return false;
+  return isWithinRecordingWindow(sess, demoClock, lateRequests, result.testId);
+}
+
+export function findMatchingRoundsForSessionTest(
+  session: TrainingSession,
+  test: LibraryTest,
+  testingRounds: TestingRound[]
+): TestingRound[] {
+  const sessionAthSet = new Set(session.athleteIds);
+  return testingRounds.filter((r) => {
+    if (r.state === 'Closed') return false;
+    if (session.date < r.startDate || session.date > r.endDate) return false;
+    if (!r.testIds.includes(test.id)) return false;
+    // Matches if athlete overlap exists
+    return r.athleteIds.some((aid) => sessionAthSet.has(aid));
+  });
+}
+
+export function resolveAutoRoundLink(
+  session: TrainingSession,
+  test: LibraryTest,
+  testingRounds: TestingRound[],
+  existingLink?: SessionTestConfig['roundLink']
+): SessionTestConfig['roundLink'] | undefined {
+  if (existingLink?.removed) return existingLink;
+  if (existingLink?.roundId) {
+    const stillValid = testingRounds.find(
+      (r) => r.id === existingLink.roundId && r.state !== 'Closed'
+    );
+    if (stillValid) return existingLink;
+  }
+  const matches = findMatchingRoundsForSessionTest(session, test, testingRounds);
+  if (matches.length === 1) {
+    return { roundId: matches[0].id };
+  }
+  return existingLink;
+}
+
+export function getEffectiveSessionTestRoundId(
+  cfg: SessionTestConfig,
+  session: TrainingSession,
+  test: LibraryTest | undefined,
+  testingRounds: TestingRound[]
+): string | undefined {
+  if (cfg.roundLink?.removed) return undefined;
+  if (cfg.roundLink?.roundId) return cfg.roundLink.roundId;
+  if (!test) return undefined;
+  const matches = findMatchingRoundsForSessionTest(session, test, testingRounds);
+  return matches.length === 1 ? matches[0].id : undefined;
+}
+
+export type RoundCellProgressState =
+  | 'Not scheduled'
+  | 'Scheduled'
+  | 'Submitted'
+  | 'Published'
+  | 'Not tested'
+  | 'Excused';
+
+export function computeRoundProgressCell(params: {
+  round: TestingRound;
+  athleteId: string;
+  testId: string;
+  sessions: TrainingSession[];
+  testResults: TestResult[];
+}): { state: RoundCellProgressState; reason?: string; result?: TestResult } {
+  const { round, athleteId, testId, sessions, testResults } = params;
+  const excusedKey = `${athleteId}::${testId}`;
+  const excusedReason = round.excused[excusedKey];
+  if (excusedReason) {
+    return { state: 'Excused', reason: excusedReason };
+  }
+
+  // Active non-void/non-removed results linked to this round (or in a session linked to this round)
+  const matchingResults = testResults.filter(
+    (r) =>
+      r.athleteId === athleteId &&
+      r.testId === testId &&
+      r.roundId === round.id &&
+      r.state !== 'Void' &&
+      r.state !== 'Removed' &&
+      !r.supersededById
+  );
+
+  const published = matchingResults
+    .filter((r) => r.state === 'Published')
+    .sort((a, b) => (b.publishedAt ?? b.recordedAt).localeCompare(a.publishedAt ?? a.recordedAt));
+
+  if (published.length > 0) {
+    const latest = published[0];
+    if (latest.notTestedReason) {
+      return { state: 'Not tested', reason: latest.notTestedReason, result: latest };
+    }
+    return { state: 'Published', result: latest };
+  }
+
+  const submitted = matchingResults.filter((r) => r.state === 'Submitted');
+  if (submitted.length > 0) {
+    const latest = submitted[0];
+    if (latest.notTestedReason) {
+      return { state: 'Not tested', reason: latest.notTestedReason, result: latest };
+    }
+    return { state: 'Submitted', result: latest };
+  }
+
+  const drafts = matchingResults.filter((r) => r.state === 'Draft');
+  if (drafts.length > 0 && drafts[0].notTestedReason) {
+    return { state: 'Not tested', reason: drafts[0].notTestedReason, result: drafts[0] };
+  }
+
+  const scheduledInRound = sessions.some((s) => {
+    if (s.explicitState === 'Cancelled' || s.outcome === 'Not Conducted') return false;
+    if (!s.athleteIds.includes(athleteId)) return false;
+    return (s.sessionTests ?? []).some(
+      (st) => st.testId === testId && !st.roundLink?.removed && st.roundLink?.roundId === round.id
+    );
+  });
+
+  return { state: scheduledInRound ? 'Scheduled' : 'Not scheduled' };
+}
+
+// ==========================================
+// Numeric, Time, Counting & Validation Helpers
+// ==========================================
+
+export function parseMinSecToSeconds(minVal: string | number, secVal: string | number): number | undefined {
+  const mStr = String(minVal ?? '').trim();
+  const sStr = String(secVal ?? '').trim();
+  if (mStr === '' && sStr === '') return undefined;
+  const mins = mStr === '' ? 0 : Number(mStr);
+  const secs = sStr === '' ? 0 : Number(sStr);
+  if (!Number.isFinite(mins) || !Number.isFinite(secs) || mins < 0 || secs < 0 || secs >= 60) {
+    return undefined;
+  }
+  return Number((mins * 60 + secs).toFixed(3));
+}
+
+export function splitSecondsToMinSec(totalSec: number | undefined): { min: string; sec: string } {
+  if (totalSec === undefined || !Number.isFinite(totalSec)) return { min: '', sec: '' };
+  const mins = Math.floor(totalSec / 60);
+  const secs = Number((totalSec - mins * 60).toFixed(2));
+  return { min: String(mins), sec: String(secs) };
+}
+
+export function validateValueAgainstTestBounds(
+  value: number | undefined,
+  test: LibraryTest
+): string | null {
+  if (value === undefined) return null;
+  if (!Number.isFinite(value)) {
+    if (test.validMin !== undefined && test.validMax !== undefined) {
+      return `Must be ${test.validMin}-${test.validMax} ${test.unit}`;
+    }
+    return 'Enter a valid number';
+  }
+  if (test.validMin !== undefined && value < test.validMin) {
+    if (test.validMax !== undefined) {
+      return `Must be ${test.validMin}-${test.validMax} ${test.unit}`;
+    }
+    return `Must be at least ${test.validMin} ${test.unit}`;
+  }
+  if (test.validMax !== undefined && value > test.validMax) {
+    if (test.validMin !== undefined) {
+      return `Must be ${test.validMin}-${test.validMax} ${test.unit}`;
+    }
+    return `Must be at most ${test.validMax} ${test.unit}`;
+  }
+  return null;
+}
+
+export function pickCountedNumber(
+  values: number[],
+  rule: LibraryCountingRule,
+  direction: LibraryTestDirection,
+  decimals: number
+): number | undefined {
+  if (values.length === 0) return undefined;
+  let raw: number;
+  if (rule === 'Last') {
+    raw = values[values.length - 1];
+  } else if (rule === 'Average') {
+    raw = values.reduce((a, b) => a + b, 0) / values.length;
+  } else {
+    // Best
+    raw = direction === 'Lower is better' ? Math.min(...values) : Math.max(...values);
+  }
+  return Number(raw.toFixed(decimals));
+}
+
+export function computeFinalValuesFromResult(
+  trials: ResultTrial[],
+  test: LibraryTest,
+  ratingCriteriaValues?: Record<string, number>,
+  ratingLevel?: number
+): { finalValue?: number; leftFinal?: number; rightFinal?: number } {
+  if (test.type === 'Rating') {
+    if (ratingCriteriaValues && Object.keys(ratingCriteriaValues).length > 0) {
+      const vals = Object.values(ratingCriteriaValues).filter((v) => Number.isFinite(v));
+      if (vals.length > 0) {
+        const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
+        return { finalValue: Number(avg.toFixed(1)) };
+      }
+    }
+    if (ratingLevel !== undefined && Number.isFinite(ratingLevel)) {
+      return { finalValue: ratingLevel };
+    }
+    return {};
+  }
+
+  const validTrials = trials.filter((t) => !t.invalid);
+  if (test.sides === 'Left & Right') {
+    const leftVals = validTrials
+      .map((t) => t.leftValue)
+      .filter((v): v is number => v !== undefined && Number.isFinite(v));
+    const rightVals = validTrials
+      .map((t) => t.rightValue)
+      .filter((v): v is number => v !== undefined && Number.isFinite(v));
+    const leftFinal = pickCountedNumber(leftVals, test.countingRule, test.direction, test.decimals);
+    const rightFinal = pickCountedNumber(rightVals, test.countingRule, test.direction, test.decimals);
+    const combined = [leftFinal, rightFinal].filter((v): v is number => v !== undefined);
+    const finalValue =
+      combined.length === 2
+        ? pickCountedNumber(combined, test.countingRule, test.direction, test.decimals)
+        : combined[0];
+    return { finalValue, leftFinal, rightFinal };
+  }
+
+  const vals = validTrials
+    .map((t) => t.value)
+    .filter((v): v is number => v !== undefined && Number.isFinite(v));
+  const finalValue = pickCountedNumber(vals, test.countingRule, test.direction, test.decimals);
+  return { finalValue };
+}
+
+export function getLastPublishedResultForAthlete(
+  athleteId: string,
+  testId: string,
+  testResults: TestResult[],
+  excludeResultId?: string
+): TestResult | undefined {
+  return testResults
+    .filter(
+      (r) =>
+        r.athleteId === athleteId &&
+        r.testId === testId &&
+        r.id !== excludeResultId &&
+        r.state === 'Published' &&
+        !r.supersededById &&
+        !r.notTestedReason &&
+        r.finalValue !== undefined
+    )
+    .sort((a, b) => (b.performedDate ?? b.recordedAt).localeCompare(a.performedDate ?? a.recordedAt))[0];
+}
+
+/**
+ * Checks whether a numeric value is unusual without returning the earlier value or limit to entry UI.
+ */
+export function checkResultUnusual(params: {
+  value: number | undefined;
+  athleteId: string;
+  testId: string;
+  settings: LibrarySettings;
+  testResults: TestResult[];
+  excludeResultId?: string;
+}): { isUnusual: boolean } {
+  const { value, athleteId, testId, settings, testResults, excludeResultId } = params;
+  if (value === undefined || !Number.isFinite(value)) return { isUnusual: false };
+  const limit = settings.unusualLimits[testId];
+  if (!limit) return { isUnusual: false };
+
+  if (limit.minLimit !== undefined && value < limit.minLimit) {
+    return { isUnusual: true };
+  }
+  if (limit.maxLimit !== undefined && value > limit.maxLimit) {
+    return { isUnusual: true };
+  }
+  if (limit.maxDelta !== undefined) {
+    const prev = getLastPublishedResultForAthlete(athleteId, testId, testResults, excludeResultId);
+    if (prev?.finalValue !== undefined && Math.abs(value - prev.finalValue) > limit.maxDelta) {
+      return { isUnusual: true };
+    }
+  }
+  return { isUnusual: false };
+}
+
+export function resolveAthleteSportForResult(
+  athlete: Athlete,
+  session?: TrainingSession,
+  rosters: Roster[] = []
+): RosterSport {
+  const athleteSports = athlete.sportDetails?.map((s) => s.sport) ?? [athlete.mainSport];
+  if (session) {
+    const sessRoster = rosters.find((r) => r.id === session.rosterId);
+    if (sessRoster && athleteSports.includes(sessRoster.sport)) {
+      return sessRoster.sport;
+    }
+  }
+  if (athleteSports.length === 1) return athleteSports[0];
+  return athlete.mainSport || athlete.sport;
+}
+
+export function computeBodyMassSnapshot(params: {
+  athleteId: string;
+  referenceDate: string; // YYYY-MM-DD
+  testResults: TestResult[];
+  libraryTests: LibraryTest[];
+}): { kg: number | null; note: string } {
+  const { athleteId, referenceDate, testResults, libraryTests } = params;
+  const bodyMassTestIds = new Set(
+    libraryTests
+      .filter(
+        (t) =>
+          t.id === 'bi-bmi' ||
+          t.id === 'test-org-bodymass' ||
+          t.name.toLowerCase().includes('body mass') ||
+          (t.type === 'Body measure' && t.unit === 'kg')
+      )
+      .map((t) => t.id)
+  );
+
+  const candidates = testResults
+    .filter(
+      (r) =>
+        r.athleteId === athleteId &&
+        bodyMassTestIds.has(r.testId) &&
+        r.state === 'Published' &&
+        !r.supersededById &&
+        !r.notTestedReason &&
+        r.finalValue !== undefined
+    )
+    .map((r) => ({
+      r,
+      date: r.performedDate ?? r.publishedAt?.slice(0, 10) ?? r.recordedAt.slice(0, 10),
+    }))
+    .filter(({ date }) => {
+      const refMs = new Date(`${referenceDate}T00:00:00Z`).getTime();
+      const dMs = new Date(`${date}T00:00:00Z`).getTime();
+      const diff = (refMs - dMs) / (1000 * 60 * 60 * 24);
+      return diff >= 0 && diff <= 30;
+    })
+    .sort((a, b) => b.date.localeCompare(a.date));
+
+  if (candidates.length === 0) {
+    return { kg: null, note: 'Cannot calculate' };
+  }
+  const latest = candidates[0].r;
+  // For bi-bmi if unit is kg/m2, only treat kg tests as mass, otherwise use finalValue
+  const bmTest = libraryTests.find((t) => t.id === latest.testId);
+  if (bmTest && bmTest.unit !== 'kg' && latest.extraMeasureValues?.mass !== undefined) {
+    return {
+      kg: latest.extraMeasureValues.mass,
+      note: `${latest.extraMeasureValues.mass} kg (${candidates[0].date})`,
+    };
+  }
+  return {
+    kg: latest.finalValue ?? null,
+    note: latest.finalValue !== undefined ? `${latest.finalValue} kg (${candidates[0].date})` : 'Cannot calculate',
+  };
+}
+
+export function getBenchmarksForTest(
+  testId: string,
+  benchmarks: LibraryBenchmark[]
+): LibraryBenchmark[] {
+  return benchmarks.filter(
+    (b) => b.testId === testId && b.state === 'Approved' && b.measureKey === 'main'
+  );
+}
+
+export function getDefaultBenchmarkForTest(
+  testId: string,
+  benchmarks: LibraryBenchmark[]
+): LibraryBenchmark | undefined {
+  const approved = getBenchmarksForTest(testId, benchmarks);
+  return approved.find((b) => b.isMain) ?? approved[0];
+}
+
+export function evaluateResultAgainstBenchmark(params: {
+  finalValue: number | undefined;
+  athlete: Athlete;
+  sport: RosterSport;
+  benchmark?: LibraryBenchmark;
+  test?: LibraryTest;
+}): { level: string; benchmarkIdUsed?: string } {
+  const { finalValue, athlete, sport, benchmark, test } = params;
+  if (finalValue === undefined || !Number.isFinite(finalValue) || !benchmark) {
+    return { level: 'No benchmark', benchmarkIdUsed: benchmark?.id };
+  }
+
+  const athDetail = athlete.sportDetails?.find((d) => d.sport === sport);
+  const matchingRow = benchmark.rows.find((row) => {
+    const sportOk = row.sport === 'All sports' || row.sport === sport;
+    const genderOk = row.gender === 'Any' || row.gender === athlete.gender;
+    const ageOk = athlete.age >= row.ageMin && athlete.age <= row.ageMax;
+    const weightOk =
+      !row.weightClass ||
+      (athDetail?.weightClass &&
+        athDetail.weightClass.toLowerCase() === row.weightClass.toLowerCase());
+    return sportOk && genderOk && ageOk && weightOk;
+  });
+
+  if (!matchingRow) {
+    return { level: 'No matching row', benchmarkIdUsed: benchmark.id };
+  }
+
+  if (benchmark.form === 'Cut-off' && matchingRow.cutoffValue !== undefined) {
+    const dir =
+      benchmark.cutoffDirection ??
+      (test?.direction === 'Lower is better' ? 'At most' : 'At least');
+    const met =
+      dir === 'At most'
+        ? finalValue <= matchingRow.cutoffValue
+        : finalValue >= matchingRow.cutoffValue;
+    return {
+      level: met
+        ? matchingRow.level
+          ? `Met (${matchingRow.level})`
+          : 'Met cut-off'
+        : 'Below cut-off',
+      benchmarkIdUsed: benchmark.id,
+    };
+  }
+
+  if (
+    benchmark.form === 'Target range' &&
+    matchingRow.targetMin !== undefined &&
+    matchingRow.targetMax !== undefined
+  ) {
+    const inRange = finalValue >= matchingRow.targetMin && finalValue <= matchingRow.targetMax;
+    return {
+      level: inRange ? 'In target range' : finalValue < matchingRow.targetMin ? 'Below range' : 'Above range',
+      benchmarkIdUsed: benchmark.id,
+    };
+  }
+
+  if (benchmark.form === 'Bands' && matchingRow.bands && matchingRow.bands.length > 0) {
+    const hit = matchingRow.bands.find((b) => {
+      const minOk = b.min === undefined || finalValue >= b.min;
+      const maxOk = b.max === undefined || finalValue <= b.max;
+      return minOk && maxOk;
+    });
+    return {
+      level: hit ? hit.label : 'Out of bands',
+      benchmarkIdUsed: benchmark.id,
+    };
+  }
+
+  return { level: 'Not evaluated', benchmarkIdUsed: benchmark.id };
+}
+
+export function isResultCompleteForSubmission(
+  res: TestResult | undefined,
+  test: LibraryTest
+): boolean {
+  if (!res) return false;
+  if (res.state === 'Void' || res.state === 'Removed') return false;
+  if (res.notTestedReason) return true;
+  if (test.type === 'Rating') {
+    return res.finalValue !== undefined || res.ratingLevel !== undefined;
+  }
+  return res.finalValue !== undefined || res.leftFinal !== undefined || res.rightFinal !== undefined;
+}
+
+export function isResultReadyToPublish(res: TestResult, test: LibraryTest): boolean {
+  if (res.state !== 'Submitted') return false;
+  if (res.isHeld) return false;
+  if (res.unusualFlagged && !res.unusualDecision) return false;
+  return isResultCompleteForSubmission(res, test);
+}
+
+// ==========================================
+// Session File Download & Upload (XLSX / CSV)
+// ==========================================
+
+export function buildSessionTestSheetRows(params: {
+  session: TrainingSession;
+  test: LibraryTest;
+  athletes: Athlete[];
+  existingResults: TestResult[];
+}): Array<Record<string, string | number>> {
+  const { session, test, athletes, existingResults } = params;
+  const trialHeaders: string[] = [];
+  for (let i = 1; i <= test.attempts; i++) {
+    if (test.sides === 'Left & Right') {
+      trialHeaders.push(`m1_t${i}_L`, `m1_t${i}_R`);
+    } else {
+      trialHeaders.push(`m1_t${i}`);
+    }
+  }
+
+  return session.athleteIds.map((aid) => {
+    const ath = athletes.find((a) => a.id === aid);
+    const att = session.attendance[aid]?.status ?? 'Not Marked';
+    const existing = existingResults.find(
+      (r) =>
+        r.sessionId === session.id &&
+        r.testId === test.id &&
+        r.athleteId === aid &&
+        r.state !== 'Void' &&
+        r.state !== 'Removed' &&
+        !r.supersededById
+    );
+    const row: Record<string, string | number> = {
+      athlete_id: aid,
+      athlete_name: ath?.name ?? aid,
+      attendance: att,
+      method: existing?.method ?? (test.type === 'Body measure' ? test.bodyMeasureMethod ?? '' : ''),
+      cond_notes: existing?.conditions?.notes ?? test.conditions ?? '',
+    };
+    for (let i = 1; i <= test.attempts; i++) {
+      const tr = existing?.trials.find((t) => t.trialIndex === i);
+      if (test.sides === 'Left & Right') {
+        row[`m1_t${i}_L`] = tr?.leftValue ?? '';
+        row[`m1_t${i}_R`] = tr?.rightValue ?? '';
+      } else {
+        row[`m1_t${i}`] = tr?.value ?? '';
+      }
+    }
+    row.not_tested_reason = existing?.notTestedReason ?? '';
+    row.invalid_trials = existing
+      ? existing.trials
+          .filter((t) => t.invalid)
+          .map((t) => `${t.trialIndex}:${t.invalidReason ?? 'Invalid'}`)
+          .join('; ')
+      : '';
+    row.ended_early = existing?.endedEarly ? 'Yes' : '';
+    row.at_maximum = existing?.atMaximum ? 'Yes' : '';
+    row.performed_time = existing?.performedTime ?? session.startTime;
+    row.comment = existing?.comment ?? '';
+    return row;
+  });
+}
+
+export function buildSessionExportCsv(params: {
+  session: TrainingSession;
+  test: LibraryTest;
+  athletes: Athlete[];
+  existingResults: TestResult[];
+}): string {
+  const rows = buildSessionTestSheetRows(params);
+  if (rows.length === 0) return '';
+  const headers = Object.keys(rows[0]);
+  const lines = [headers.join(',')];
+  for (const r of rows) {
+    lines.push(headers.map((h) => formatCsvCell(r[h])).join(','));
+  }
+  return lines.join('\n');
+}
+
+export function buildSessionExportWorkbookBlob(params: {
+  session: TrainingSession;
+  tests: LibraryTest[];
+  athletes: Athlete[];
+  existingResults: TestResult[];
+}): Blob {
+  const wb = XLSX.utils.book_new();
+  params.tests.forEach((test, idx) => {
+    const rows = buildSessionTestSheetRows({
+      session: params.session,
+      test,
+      athletes: params.athletes,
+      existingResults: params.existingResults,
+    });
+    const ws = XLSX.utils.json_to_sheet(rows);
+    const sheetName = `${idx + 1}_${test.name.replace(/[\\/?*[\]:]/g, '').slice(0, 26)}`;
+    XLSX.utils.book_append_sheet(wb, ws, sheetName);
+  });
+  const out = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
+  return new Blob([out], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+}
+
+export interface SessionUploadRowResult {
+  rowNumber: number;
+  sheetName: string;
+  testId: string;
+  testName: string;
+  athleteId: string;
+  athleteName: string;
+  status: 'Ready' | 'Needs attention' | 'Will replace' | 'Error';
+  message: string;
+  trials: ResultTrial[];
+  finalValue?: number;
+  leftFinal?: number;
+  rightFinal?: number;
+  notTestedReason?: NotTestedReason;
+  method?: string;
+  conditions?: Record<string, string>;
+  endedEarly?: boolean;
+  atMaximum?: boolean;
+  performedTime?: string;
+  comment?: string;
+  unusualFlagged?: boolean;
+}
+
+export function parseSessionUploadRows(params: {
+  rawRowsBySheet: Array<{ sheetName: string; testId?: string; rows: Array<Record<string, unknown>> }>;
+  session: TrainingSession;
+  tests: LibraryTest[];
+  athletes: Athlete[];
+  existingResults: TestResult[];
+  settings: LibrarySettings;
+}): {
+  parsed: SessionUploadRowResult[];
+  templateError?: string;
+} {
+  const { rawRowsBySheet, session, tests, athletes, existingResults, settings } = params;
+  const totalRows = rawRowsBySheet.reduce((acc, s) => acc + s.rows.length, 0);
+  if (totalRows > 5000) {
+    return { parsed: [], templateError: 'File exceeds the 5,000 row limit.' };
+  }
+  if (totalRows === 0) {
+    return { parsed: [], templateError: 'The uploaded file contains no data rows.' };
+  }
+
+  const parsed: SessionUploadRowResult[] = [];
+
+  for (const sheet of rawRowsBySheet) {
+    const firstKeys = Object.keys(sheet.rows[0] ?? {});
+    const hasId = firstKeys.includes('athlete_id');
+    const hasValueCol = firstKeys.some(
+      (k) => k.startsWith('m1_t') || k === 'not_tested_reason'
+    );
+    if (!hasId || !hasValueCol) {
+      return {
+        parsed: [],
+        templateError: `Wrong template in "${sheet.sheetName}": required columns athlete_id and m1_t1 / not_tested_reason are missing.`,
+      };
+    }
+
+    const matchedTest =
+      tests.find((t) => t.id === sheet.testId) ??
+      tests.find((t) =>
+        sheet.sheetName.toLowerCase().includes(t.name.toLowerCase().slice(0, 12))
+      ) ??
+      tests[0];
+
+    if (!matchedTest) {
+      return { parsed: [], templateError: 'No test matched the uploaded sheet.' };
+    }
+
+    sheet.rows.forEach((raw, idx) => {
+      const rowNum = idx + 2;
+      const athId = String(raw.athlete_id ?? '').trim();
+      const ath = athletes.find((a) => a.id === athId);
+      if (!ath || !session.athleteIds.includes(athId)) {
+        parsed.push({
+          rowNumber: rowNum,
+          sheetName: sheet.sheetName,
+          testId: matchedTest.id,
+          testName: matchedTest.name,
+          athleteId: athId,
+          athleteName: String(raw.athlete_name ?? athId),
+          status: 'Error',
+          message: !ath
+            ? `Unknown athlete_id "${athId}" (matching uses athlete_id only).`
+            : `Athlete "${ath.name}" (${athId}) is not listed in this session.`,
+          trials: [],
+        });
+        return;
+      }
+
+      // Check existing Published result — NEVER replace Published!
+      const existing = existingResults.find(
+        (r) =>
+          r.sessionId === session.id &&
+          r.testId === matchedTest.id &&
+          r.athleteId === athId &&
+          r.state !== 'Void' &&
+          r.state !== 'Removed' &&
+          !r.supersededById
+      );
+      if (existing?.state === 'Published') {
+        parsed.push({
+          rowNumber: rowNum,
+          sheetName: sheet.sheetName,
+          testId: matchedTest.id,
+          testName: matchedTest.name,
+          athleteId: athId,
+          athleteName: ath.name,
+          status: 'Error',
+          message: 'Published result already exists and cannot be replaced by upload.',
+          trials: [],
+        });
+        return;
+      }
+
+      const rawNt = String(raw.not_tested_reason ?? '').trim();
+      let notTestedReason: NotTestedReason | undefined;
+      if (rawNt) {
+        const hitNt = NOT_TESTED_REASONS.find(
+          (r) => r.toLowerCase() === rawNt.toLowerCase()
+        );
+        if (!hitNt) {
+          parsed.push({
+            rowNumber: rowNum,
+            sheetName: sheet.sheetName,
+            testId: matchedTest.id,
+            testName: matchedTest.name,
+            athleteId: athId,
+            athleteName: ath.name,
+            status: 'Error',
+            message: `Invalid not_tested_reason "${rawNt}".`,
+            trials: [],
+          });
+          return;
+        }
+        notTestedReason = hitNt;
+      }
+
+      const invalidMap = new Map<number, string>();
+      const rawInv = String(raw.invalid_trials ?? '').trim();
+      if (rawInv) {
+        rawInv.split(';').forEach((part) => {
+          const [numStr, ...rest] = part.trim().split(':');
+          const n = Number(numStr);
+          if (Number.isInteger(n) && n >= 1) {
+            invalidMap.set(n, rest.join(':').trim() || 'Marked invalid');
+          }
+        });
+      }
+
+      const trials: ResultTrial[] = [];
+      for (let i = 1; i <= matchedTest.attempts; i++) {
+        if (matchedTest.sides === 'Left & Right') {
+          const lStr = String(raw[`m1_t${i}_L`] ?? '').trim();
+          const rStr = String(raw[`m1_t${i}_R`] ?? '').trim();
+          const lNum = lStr !== '' ? Number(lStr) : undefined;
+          const rNum = rStr !== '' ? Number(rStr) : undefined;
+          if ((lStr !== '' && !Number.isFinite(lNum)) || (rStr !== '' && !Number.isFinite(rNum))) {
+            parsed.push({
+              rowNumber: rowNum,
+              sheetName: sheet.sheetName,
+              testId: matchedTest.id,
+              testName: matchedTest.name,
+              athleteId: athId,
+              athleteName: ath.name,
+              status: 'Error',
+              message: `Trial ${i} contains non-numeric text.`,
+              trials: [],
+            });
+            return;
+          }
+          const errL = validateValueAgainstTestBounds(lNum, matchedTest);
+          const errR = validateValueAgainstTestBounds(rNum, matchedTest);
+          if (errL || errR) {
+            parsed.push({
+              rowNumber: rowNum,
+              sheetName: sheet.sheetName,
+              testId: matchedTest.id,
+              testName: matchedTest.name,
+              athleteId: athId,
+              athleteName: ath.name,
+              status: 'Error',
+              message: `Trial ${i}: ${errL ?? errR}`,
+              trials: [],
+            });
+            return;
+          }
+          trials.push({
+            trialIndex: i,
+            leftValue: lNum,
+            rightValue: rNum,
+            invalid: invalidMap.has(i),
+            invalidReason: invalidMap.get(i),
+          });
+        } else {
+          const vStr = String(raw[`m1_t${i}`] ?? '').trim();
+          const vNum = vStr !== '' ? Number(vStr) : undefined;
+          if (vStr !== '' && !Number.isFinite(vNum)) {
+            parsed.push({
+              rowNumber: rowNum,
+              sheetName: sheet.sheetName,
+              testId: matchedTest.id,
+              testName: matchedTest.name,
+              athleteId: athId,
+              athleteName: ath.name,
+              status: 'Error',
+              message: `Trial ${i} ("${vStr}") is not a valid number.`,
+              trials: [],
+            });
+            return;
+          }
+          const err = validateValueAgainstTestBounds(vNum, matchedTest);
+          if (err) {
+            parsed.push({
+              rowNumber: rowNum,
+              sheetName: sheet.sheetName,
+              testId: matchedTest.id,
+              testName: matchedTest.name,
+              athleteId: athId,
+              athleteName: ath.name,
+              status: 'Error',
+              message: `Trial ${i}: ${err}`,
+              trials: [],
+            });
+            return;
+          }
+          trials.push({
+            trialIndex: i,
+            value: vNum,
+            invalid: invalidMap.has(i),
+            invalidReason: invalidMap.get(i),
+          });
+        }
+      }
+
+      const computed =
+        matchedTest.type === 'Rating'
+          ? computeFinalValuesFromResult(
+              trials,
+              matchedTest,
+              undefined,
+              trials[0]?.value
+            )
+          : computeFinalValuesFromResult(trials, matchedTest);
+      const hasAnyValue =
+        notTestedReason !== undefined ||
+        computed.finalValue !== undefined ||
+        computed.leftFinal !== undefined ||
+        computed.rightFinal !== undefined;
+
+      if (!hasAnyValue) {
+        return; // Empty row — skip silently
+      }
+
+      const unusual =
+        !notTestedReason &&
+        checkResultUnusual({
+          value: computed.finalValue,
+          athleteId: athId,
+          testId: matchedTest.id,
+          settings,
+          testResults: existingResults,
+          excludeResultId: existing?.id,
+        }).isUnusual;
+
+      const condObj: Record<string, string> = {};
+      Object.keys(raw).forEach((k) => {
+        if (k.startsWith('cond_') && String(raw[k] ?? '').trim()) {
+          condObj[k.replace(/^cond_/, '')] = String(raw[k]).trim();
+        }
+      });
+
+      const willReplace = Boolean(existing && (existing.state === 'Draft' || existing.state === 'Submitted'));
+
+      parsed.push({
+        rowNumber: rowNum,
+        sheetName: sheet.sheetName,
+        testId: matchedTest.id,
+        testName: matchedTest.name,
+        athleteId: athId,
+        athleteName: ath.name,
+        status: willReplace ? 'Will replace' : unusual ? 'Needs attention' : 'Ready',
+        message: willReplace
+          ? `Replaces existing ${existing!.state} entry${unusual ? ' (unusual check needed)' : ''}`
+          : unusual
+          ? 'This result is unusual for this athlete. Please check it.'
+          : 'Ready to save as draft',
+        trials,
+        finalValue: computed.finalValue,
+        leftFinal: computed.leftFinal,
+        rightFinal: computed.rightFinal,
+        notTestedReason,
+        method: String(raw.method ?? '').trim() || undefined,
+        conditions: Object.keys(condObj).length > 0 ? condObj : undefined,
+        endedEarly: /^y(es)?|true|1$/i.test(String(raw.ended_early ?? '').trim()),
+        atMaximum: /^y(es)?|true|1$/i.test(String(raw.at_maximum ?? '').trim()),
+        performedTime: String(raw.performed_time ?? '').trim() || session.startTime,
+        comment: String(raw.comment ?? '').trim() || undefined,
+        unusualFlagged: unusual,
+      });
+    });
+  }
+
+  return { parsed };
+}
+
+export async function readSpreadsheetToSheets(
+  file: File
+): Promise<{
+  sheets: Array<{ sheetName: string; rows: Array<Record<string, unknown>> }>;
+  error?: string;
+}> {
+  if (file.size > 5 * 1024 * 1024) {
+    return { sheets: [], error: 'File size exceeds the 5 MB limit.' };
+  }
+  const lower = file.name.toLowerCase();
+  if (lower.endsWith('.csv') || lower.endsWith('.tsv')) {
+    const text = await file.text();
+    const wb = XLSX.read(text, { type: 'string' });
+    const sheets = wb.SheetNames.map((name) => ({
+      sheetName: name,
+      rows: XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets[name], { defval: '' }),
+    }));
+    return { sheets };
+  }
+  if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) {
+    const buf = await file.arrayBuffer();
+    const wb = XLSX.read(buf, { type: 'array' });
+    const sheets = wb.SheetNames.map((name) => ({
+      sheetName: name,
+      rows: XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets[name], { defval: '' }),
+    }));
+    return { sheets };
+  }
+  return { sheets: [], error: 'Unsupported file format. Upload .xlsx or .csv.' };
+}
+
+// ==========================================
+// Past Results Import & All Results Export
+// ==========================================
+
+export function generatePastResultsTemplateCsv(athletes: Athlete[]): string {
+  const headers = [
+    'athlete_id',
+    'athlete_name',
+    'dateOfBirth',
+    'old_test_name',
+    'performed_date',
+    'value',
+    'unit',
+    'sport',
+    'comment',
+  ];
+  const lines = [headers.join(',')];
+  athletes
+    .filter((a) => a.status !== 'Deactivated')
+    .slice(0, 12)
+    .forEach((a) => {
+      lines.push(
+        [
+          formatCsvCell(a.id),
+          formatCsvCell(a.name),
+          formatCsvCell(a.dateOfBirth),
+          formatCsvCell('Legacy CMJ'),
+          formatCsvCell('2026-10-15'),
+          formatCsvCell(''),
+          formatCsvCell('cm'),
+          formatCsvCell(a.mainSport),
+          formatCsvCell(''),
+        ].join(',')
+      );
+    });
+  return lines.join('\n');
+}
+
+export interface PastImportParsedRow {
+  rowNumber: number;
+  athleteId: string;
+  athleteName: string;
+  oldTestName: string;
+  mappedTestId?: string;
+  performedDate: string;
+  value?: number;
+  sport?: RosterSport;
+  comment?: string;
+  status: 'Ready' | 'Needs attention' | 'Possible duplicate' | 'Skipped';
+  message: string;
+}
+
+export function parsePastImportRows(params: {
+  rows: Array<Record<string, unknown>>;
+  testMapping: Record<string, string>; // old_test_name -> LibraryTest.id
+  athletes: Athlete[];
+  tests: LibraryTest[];
+  existingResults: TestResult[];
+  settings: LibrarySettings;
+}): { parsed: PastImportParsedRow[]; templateError?: string } {
+  const { rows, testMapping, athletes, tests, existingResults, settings } = params;
+  if (rows.length > 5000) {
+    return { parsed: [], templateError: 'File exceeds the 5,000 row limit.' };
+  }
+  if (rows.length === 0) {
+    return { parsed: [], templateError: 'No rows found in uploaded file.' };
+  }
+  const cols = Object.keys(rows[0] ?? {});
+  if (!cols.includes('athlete_id') || !cols.includes('old_test_name') || !cols.includes('value')) {
+    return {
+      parsed: [],
+      templateError: 'Wrong template: expected athlete_id, old_test_name, performed_date, and value columns.',
+    };
+  }
+
+  const parsed: PastImportParsedRow[] = [];
+  rows.forEach((raw, idx) => {
+    const rowNumber = idx + 2;
+    const athId = String(raw.athlete_id ?? '').trim();
+    const ath = athletes.find((a) => a.id === athId);
+    const oldTestName = String(raw.old_test_name ?? '').trim();
+    const performedDate = String(raw.performed_date ?? '').trim();
+    const valStr = String(raw.value ?? '').trim();
+
+    if (!valStr) {
+      return; // blank value row skipped silently
+    }
+    if (!ath) {
+      parsed.push({
+        rowNumber,
+        athleteId: athId,
+        athleteName: String(raw.athlete_name ?? athId),
+        oldTestName,
+        performedDate,
+        status: 'Skipped',
+        message: `Unknown athlete_id "${athId}"`,
+      });
+      return;
+    }
+
+    const mappedId = testMapping[oldTestName];
+    const test = tests.find((t) => t.id === mappedId);
+    if (!test) {
+      parsed.push({
+        rowNumber,
+        athleteId: athId,
+        athleteName: ath.name,
+        oldTestName,
+        performedDate,
+        status: 'Skipped',
+        message: `Unmapped test "${oldTestName}"`,
+      });
+      return;
+    }
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(performedDate)) {
+      parsed.push({
+        rowNumber,
+        athleteId: athId,
+        athleteName: ath.name,
+        oldTestName,
+        mappedTestId: test.id,
+        performedDate,
+        status: 'Skipped',
+        message: `Invalid performed_date "${performedDate}" (use YYYY-MM-DD)`,
+      });
+      return;
+    }
+
+    const val = Number(valStr);
+    if (!Number.isFinite(val)) {
+      parsed.push({
+        rowNumber,
+        athleteId: athId,
+        athleteName: ath.name,
+        oldTestName,
+        mappedTestId: test.id,
+        performedDate,
+        status: 'Skipped',
+        message: `Invalid numeric value "${valStr}"`,
+      });
+      return;
+    }
+
+    const boundErr = validateValueAgainstTestBounds(val, test);
+    if (boundErr) {
+      parsed.push({
+        rowNumber,
+        athleteId: athId,
+        athleteName: ath.name,
+        oldTestName,
+        mappedTestId: test.id,
+        performedDate,
+        value: val,
+        status: 'Skipped',
+        message: boundErr,
+      });
+      return;
+    }
+
+    const dup = existingResults.some(
+      (r) =>
+        r.athleteId === athId &&
+        r.testId === test.id &&
+        (r.performedDate ?? r.recordedAt.slice(0, 10)) === performedDate &&
+        r.state === 'Published' &&
+        !r.supersededById
+    );
+
+    const unusual = checkResultUnusual({
+      value: val,
+      athleteId: athId,
+      testId: test.id,
+      settings,
+      testResults: existingResults,
+    }).isUnusual;
+
+    const rawSport = String(raw.sport ?? '').trim() as RosterSport;
+    const sport = (ROSTER_SPORTS as readonly string[]).includes(rawSport)
+      ? rawSport
+      : ath.mainSport;
+
+    parsed.push({
+      rowNumber,
+      athleteId: athId,
+      athleteName: ath.name,
+      oldTestName,
+      mappedTestId: test.id,
+      performedDate,
+      value: val,
+      sport,
+      comment: String(raw.comment ?? '').trim() || undefined,
+      status: dup ? 'Possible duplicate' : unusual ? 'Needs attention' : 'Ready',
+      message: dup
+        ? `Published ${test.name} result already exists on ${performedDate}`
+        : unusual
+        ? 'Unusual value check'
+        : 'Ready to import',
+    });
+  });
+
+  return { parsed };
+}
+
+/**
+ * Exports current Published results only (never Void/Removed/superseded).
+ * NEVER includes dateOfBirth, staff names, or trial-by-trial values.
+ */
+export function buildAllResultsExportCsv(params: {
+  results: TestResult[];
+  athletes: Athlete[];
+  tests: LibraryTest[];
+  rounds: TestingRound[];
+  benchmarks: LibraryBenchmark[];
+}): string {
+  const { results, athletes, tests, rounds, benchmarks } = params;
+  const headers = [
+    'result_id',
+    'origin',
+    'athlete_id',
+    'athlete_name',
+    'age',
+    'gender',
+    'sport',
+    'test_name',
+    'test_version',
+    'final_value',
+    'unit',
+    'left_final',
+    'right_final',
+    'benchmark_level',
+    'benchmark_name',
+    'body_mass_kg',
+    'body_mass_note',
+    'performed_date',
+    'performed_time',
+    'round_name',
+    'ended_early',
+    'at_maximum',
+    'not_tested_reason',
+    'comment',
+  ];
+
+  const published = results.filter(
+    (r) => r.state === 'Published' && !r.supersededById
+  );
+
+  const lines = [headers.join(',')];
+  for (const r of published) {
+    const ath = athletes.find((a) => a.id === r.athleteId);
+    const test = tests.find((t) => t.id === r.testId);
+    const round = r.roundId ? rounds.find((rd) => rd.id === r.roundId) : undefined;
+    const bm = r.benchmarkIdUsed ? benchmarks.find((b) => b.id === r.benchmarkIdUsed) : undefined;
+    lines.push(
+      [
+        r.id,
+        r.origin === 'Imported' ? 'Imported' : 'Session',
+        r.athleteId,
+        ath?.name ?? r.athleteId,
+        ath?.age ?? '',
+        ath?.gender ?? '',
+        r.sportUsed ?? ath?.mainSport ?? '',
+        test?.name ?? r.testId,
+        `v${r.testVersion}`,
+        r.finalValue ?? '',
+        test?.unit ?? '',
+        r.leftFinal ?? '',
+        r.rightFinal ?? '',
+        r.benchmarkLevel ?? '',
+        bm?.name ?? '',
+        r.bodyMassSnapshotKg ?? '',
+        r.bodyMassSnapshotNote ?? '',
+        r.performedDate ?? r.publishedAt?.slice(0, 10) ?? '',
+        r.performedTime ?? '',
+        round?.name ?? '',
+        r.endedEarly ? 'Yes' : 'No',
+        r.atMaximum ? 'Yes' : 'No',
+        r.notTestedReason ?? '',
+        r.comment ?? '',
+      ]
+        .map(formatCsvCell)
+        .join(',')
+    );
+  }
+  return lines.join('\n');
+}
+
