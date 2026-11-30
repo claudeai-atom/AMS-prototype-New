@@ -1,0 +1,140 @@
+import { Toaster } from 'sonner';
+import { AthleteExperience } from './components/athlete/AthleteExperience';
+import { CalendarView } from './components/calendar/CalendarView';
+import { ReadinessBoard } from './components/coach/ReadinessBoard';
+import { SessionRpePage } from './components/coach/SessionRpePage';
+import { AdminDashboard } from './components/dashboards/AdminDashboard';
+import { CoachDashboard } from './components/dashboards/CoachDashboard';
+import { TeamManagerDashboard } from './components/manager/TeamManagerDashboard';
+import { ClinicalWorkspace } from './components/medical/ClinicalWorkspace';
+import { ProgrammesPage } from './components/programmes/ProgrammesPage';
+import { SessionDetailPage } from './components/sessions/SessionDetailPage';
+import { AthleteProfilePage } from './components/shared/AthleteProfilePage';
+import { AthletesPage } from './components/shared/AthletesPage';
+import { RostersPage, VenuesPage } from './components/shared/RostersVenuesPages';
+import { AppShell } from './components/shell/AppShell';
+import {
+  AccessDeniedView,
+  DashboardSkeleton,
+  SimulatedErrorState,
+} from './components/ui/state-wrappers';
+import { useAmsStore } from './store/useAmsStore';
+
+function ViewRouter() {
+  const { activeRole, activeNav, activeUserId, users, selectedAthleteId, simulatedViewState } =
+    useAmsStore();
+  const activeUser = users.find((u) => u.id === activeUserId);
+
+  if (simulatedViewState === 'loading') {
+    return <DashboardSkeleton />;
+  }
+  if (simulatedViewState === 'error') {
+    return <SimulatedErrorState />;
+  }
+  if (activeNav === 'access-denied') {
+    return <AccessDeniedView />;
+  }
+
+  if (activeNav === 'calendar' || activeNav === 'my-schedule') {
+    return <CalendarView />;
+  }
+  if (activeNav === 'session-detail') {
+    return <SessionDetailPage />;
+  }
+  if (activeNav === 'athlete-profile') {
+    if (
+      activeRole === 'Athlete' &&
+      selectedAthleteId &&
+      activeUser?.athleteId &&
+      selectedAthleteId !== activeUser.athleteId
+    ) {
+      return <AccessDeniedView resourceName="Athlete Profile" requiredRoles="Staff" />;
+    }
+    return <AthleteProfilePage />;
+  }
+
+  if (activeNav === 'dashboard') {
+    if (activeRole === 'Admin') return <AdminDashboard />;
+    if (activeRole === 'Coach') return <CoachDashboard />;
+    if (activeRole === 'Athlete') return <AthleteExperience section="dashboard" />;
+    if (activeRole === 'Medic') return <ClinicalWorkspace mode="dashboard" />;
+    if (activeRole === 'Physiotherapist') return <ClinicalWorkspace mode="dashboard" />;
+    if (activeRole === 'Team Manager') return <TeamManagerDashboard />;
+    return <CalendarView />;
+  }
+
+  if (activeNav === 'athletes') {
+    if (activeRole === 'Athlete') {
+      return <AccessDeniedView resourceName="Athletes Directory" requiredRoles="Staff" />;
+    }
+    return <AthletesPage />;
+  }
+
+  // Role-specific sections with permission guards
+  if (activeNav === 'readiness') {
+    if (activeRole !== 'Coach' && activeRole !== 'Medic') {
+      return <AccessDeniedView resourceName="Coach Readiness Board" requiredRoles="Coach" />;
+    }
+    return <ReadinessBoard />;
+  }
+  if (activeNav === 'rpe') {
+    if (
+      activeRole !== 'Coach' &&
+      activeRole !== 'Admin' &&
+      activeRole !== 'S&C Coach' &&
+      activeRole !== 'Medic' &&
+      activeRole !== 'Physiotherapist'
+    ) {
+      return (
+        <AccessDeniedView
+          resourceName="Staff-rated Load"
+          requiredRoles="Coach, S&C Coach, Medic, Physiotherapist, or Admin"
+        />
+      );
+    }
+    return <SessionRpePage />;
+  }
+
+  if (
+    activeNav === 'morning-check' ||
+    activeNav === 'my-log' ||
+    activeNav === 'my-status'
+  ) {
+    if (activeRole !== 'Athlete') {
+      return <AccessDeniedView resourceName="Athlete Personal Check-In" requiredRoles="Athlete" />;
+    }
+    return <AthleteExperience section={activeNav} />;
+  }
+
+  if (activeNav === 'inbox') {
+    if (activeRole !== 'Medic') {
+      return <AccessDeniedView resourceName="Medic Clinical Inbox" requiredRoles="Medic" />;
+    }
+    return <ClinicalWorkspace mode="inbox" />;
+  }
+
+  if (activeNav === 'cases') {
+    if (activeRole !== 'Medic' && activeRole !== 'Physiotherapist') {
+      return <AccessDeniedView resourceName="Medical Case Records" requiredRoles="Medic or Physiotherapist" />;
+    }
+    return <ClinicalWorkspace mode="cases" />;
+  }
+
+  if (activeNav === 'programmes') return <ProgrammesPage />;
+  if (activeNav === 'rosters') return <RostersPage />;
+  if (activeNav === 'venues') return <VenuesPage />;
+
+  return <CalendarView />;
+}
+
+export default function App() {
+  const darkMode = useAmsStore((s) => s.darkMode);
+  return (
+    <>
+      <AppShell>
+        <ViewRouter />
+      </AppShell>
+      <Toaster theme={darkMode ? 'dark' : 'light'} position="bottom-right" />
+    </>
+  );
+}

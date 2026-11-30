@@ -1,0 +1,8 @@
+{
+  "name": "Apex HPC · Athlete Management System",
+  "description": "Prototype · Demo data — Athlete Management System for a High Performance Centre.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,655 @@
+import {
+  Activity,
+  Bell,
+  Building2,
+  Calendar,
+  ChevronRight,
+  Clock,
+  FileHeart,
+  FolderKanban,
+  Gauge,
+  HeartPulse,
+  HelpCircle,
+  Inbox,
+  LayoutDashboard,
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  RotateCcw,
+  Search,
+  ShieldAlert,
+  SlidersHorizontal,
+  Sun,
+  UserCheck,
+  UserRound,
+  Users,
+} from 'lucide-react';
+import { type ReactNode, useEffect, useState } from 'react';
+import { showActionToast } from '../../lib/toast';
+import { cn, parseClock } from '../../lib/utils';
+import { useAmsStore, type NavSection } from '../../store/useAmsStore';
+import type { Role } from '../../types/ams';
+import { Button } from '../ui/button';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../ui/dialog';
+import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
+import { CommandPalette } from './CommandPalette';
+
+interface NavItem {
+  id: NavSection;
+  label: string;
+  shortLabel: string;
+  icon: typeof Calendar;
+}
+
+const NAV_BY_ROLE: Record<Role, NavItem[]> = {
+  Admin: [
+    { id: 'calendar', label: 'Calendar', shortLabel: 'Calendar', icon: Calendar },
+    { id: 'dashboard', label: 'Dashboard', shortLabel: 'Dashboard', icon: LayoutDashboard },
+    { id: 'athletes', label: 'Athletes', shortLabel: 'Athletes', icon: UserRound },
+    { id: 'rpe', label: 'Staff-rated Load', shortLabel: 'Load', icon: Gauge },
+    { id: 'programmes', label: 'Programmes', shortLabel: 'Programmes', icon: FolderKanban },
+    { id: 'rosters', label: 'Rosters', shortLabel: 'Rosters', icon: Users },
+    { id: 'venues', label: 'Venues', shortLabel: 'Venues', icon: Building2 },
+  ],
+  Coach: [
+    { id: 'calendar', label: 'Calendar', shortLabel: 'Calendar', icon: Calendar },
+    { id: 'dashboard', label: 'Dashboard', shortLabel: 'Dashboard', icon: LayoutDashboard },
+    { id: 'athletes', label: 'Athletes', shortLabel: 'Athletes', icon: UserRound },
+    { id: 'readiness', label: 'Readiness Board', shortLabel: 'Readiness', icon: Activity },
+    { id: 'rpe', label: 'Staff-rated Load', shortLabel: 'Load', icon: Gauge },
+    { id: 'programmes', label: 'Programmes', shortLabel: 'Programmes', icon: FolderKanban },
+    { id: 'rosters', label: 'Rosters', shortLabel: 'Rosters', icon: Users },
+    { id: 'venues', label: 'Venues', shortLabel: 'Venues', icon: Building2 },
+  ],
+  'S&C Coach': [
+    { id: 'calendar', label: 'Calendar', shortLabel: 'Calendar', icon: Calendar },
+    { id: 'athletes', label: 'Athletes', shortLabel: 'Athletes', icon: UserRound },
+    { id: 'programmes', label: 'Programmes', shortLabel: 'Programmes', icon: FolderKanban },
+    { id: 'rpe', label: 'Staff-rated Load', shortLabel: 'Load', icon: Gauge },
+    { id: 'rosters', label: 'Rosters', shortLabel: 'Rosters', icon: Users },
+    { id: 'venues', label: 'Venues', shortLabel: 'Venues', icon: Building2 },
+  ],
+  Psychologist: [
+    { id: 'calendar', label: 'Calendar', shortLabel: 'Calendar', icon: Calendar },
+    { id: 'athletes', label: 'Athletes', shortLabel: 'Athletes', icon: UserRound },
+    { id: 'programmes', label: 'Programmes', shortLabel: 'Programmes', icon: FolderKanban },
+  ],
+  Athlete: [
+    { id: 'calendar', label: 'My Schedule', shortLabel: 'Schedule', icon: Calendar },
+    { id: 'dashboard', label: 'Dashboard', shortLabel: 'Today', icon: LayoutDashboard },
+    { id: 'morning-check', label: 'Morning Check', shortLabel: 'Check-in', icon: HeartPulse },
+    { id: 'my-log', label: 'My Log', shortLabel: 'My Log', icon: Activity },
+    { id: 'my-status', label: 'My Status', shortLabel: 'Status', icon: UserCheck },
+  ],
+  Medic: [
+    { id: 'calendar', label: 'Calendar', shortLabel: 'Calendar', icon: Calendar },
+    { id: 'dashboard', label: 'Dashboard', shortLabel: 'Dashboard', icon: LayoutDashboard },
+    { id: 'athletes', label: 'Athletes', shortLabel: 'Athletes', icon: UserRound },
+    { id: 'inbox', label: 'Clinical Inbox', shortLabel: 'Inbox', icon: Inbox },
+    { id: 'cases', label: 'Cases & Return Plans', shortLabel: 'Cases', icon: FileHeart },
+    { id: 'rpe', label: 'Staff-rated Load', shortLabel: 'Load', icon: Gauge },
+    { id: 'programmes', label: 'Programmes', shortLabel: 'Programmes', icon: FolderKanban },
+  ],
+  Physiotherapist: [
+    { id: 'calendar', label: 'Calendar', shortLabel: 'Calendar', icon: Calendar },
+    { id: 'dashboard', label: 'Dashboard', shortLabel: 'Dashboard', icon: LayoutDashboard },
+    { id: 'athletes', label: 'Athletes', shortLabel: 'Athletes', icon: UserRound },
+    { id: 'cases', label: 'My Cases', shortLabel: 'Cases', icon: FileHeart },
+    { id: 'rpe', label: 'Staff-rated Load', shortLabel: 'Load', icon: Gauge },
+    { id: 'programmes', label: 'Programmes', shortLabel: 'Programmes', icon: FolderKanban },
+  ],
+  'Team Manager': [
+    { id: 'calendar', label: 'Calendar', shortLabel: 'Calendar', icon: Calendar },
+    { id: 'dashboard', label: 'Dashboard', shortLabel: 'Dashboard', icon: LayoutDashboard },
+    { id: 'athletes', label: 'Athletes', shortLabel: 'Athletes', icon: UserRound },
+    { id: 'programmes', label: 'Programmes', shortLabel: 'Programmes', icon: FolderKanban },
+    { id: 'rosters', label: 'Rosters', shortLabel: 'Rosters', icon: Users },
+    { id: 'venues', label: 'Venues', shortLabel: 'Venues', icon: Building2 },
+  ],
+};
+
+const NAV_TITLES: Record<NavSection, string> = {
+  calendar: 'Calendar',
+  dashboard: 'Dashboard',
+  athletes: 'Athletes',
+  programmes: 'Programmes',
+  rosters: 'Rosters',
+  venues: 'Venues',
+  readiness: 'Readiness Board',
+  rpe: 'Staff-rated Load',
+  'morning-check': 'Morning Check',
+  'my-schedule': 'My Schedule',
+  'my-log': 'My Log',
+  'my-status': 'My Status & Return Plan',
+  inbox: 'Medic Inbox',
+  cases: 'Medical Cases',
+  'session-detail': 'Session Detail',
+  'athlete-profile': 'Athlete Profile',
+  'access-denied': 'Access Denied',
+};
+
+export function AppShell({ children }: { children: ReactNode }) {
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+
+  const {
+    users,
+    activeUserId,
+    activeRole,
+    activeNav,
+    demoClock,
+    darkMode,
+    notifications,
+    simulatedViewState,
+    setNav,
+    switchPersona,
+    switchRole,
+    setDemoClock,
+    resetDemoData,
+    toggleDarkMode,
+    markNotificationRead,
+    markAllNotificationsRead,
+    simulateEvent,
+    setSimulatedViewState,
+  } = useAmsStore();
+
+  const activeUser = users.find((u) => u.id === activeUserId)!;
+  const navItems = NAV_BY_ROLE[activeRole];
+  const { date: clockDate, time: clockTime } = parseClock(demoClock);
+
+  const visibleNotifications = notifications.filter((n) => {
+    if (n.targetRole && n.targetRole !== activeRole) return false;
+    if (n.targetUserId && n.targetUserId !== activeUserId) return false;
+    return (!n.targetUserId && !n.targetRole) || n.targetUserId === activeUserId || n.targetRole === activeRole;
+  });
+  const unreadCount = visibleNotifications.filter((n) => !n.read).length;
+
+  useEffect(() => {
+    let lastKey = '';
+    const handleKey = (e: KeyboardEvent) => {
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement
+      ) {
+        return;
+      }
+      if (e.key === '?') {
+        e.preventDefault();
+        setShortcutsOpen(true);
+        return;
+      }
+      if (lastKey === 'g') {
+        if (e.key.toLowerCase() === 'c') setNav('calendar');
+        if (e.key.toLowerCase() === 'd') setNav('dashboard');
+        lastKey = '';
+        return;
+      }
+      lastKey = e.key.toLowerCase();
+      setTimeout(() => {
+        lastKey = '';
+      }, 600);
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [setNav]);
+
+  const personas = users.filter((u) => u.isPersona);
+  const initials = activeUser.name
+    .split(' ')
+    .map((p) => p[0])
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
+
+  return (
+    <div className="min-h-screen flex bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+      {/* Desktop Collapsible Left Sidebar */}
+      <aside
+        className={cn(
+          'hidden md:flex flex-col shrink-0 border-r border-slate-200 bg-white transition-all duration-150 dark:border-slate-800 dark:bg-slate-900',
+          sidebarCollapsed ? 'w-16' : 'w-60'
+        )}
+      >
+        <div className="flex h-14 items-center justify-between border-b border-slate-200 px-3.5 dark:border-slate-800">
+          {!sidebarCollapsed && (
+            <div className="min-w-0">
+              <div className="text-sm font-semibold tracking-tight text-slate-900 truncate dark:text-slate-100">
+                Apex HPC
+              </div>
+              <div className="text-[11px] text-slate-500 truncate dark:text-slate-400">
+                Prototype · Demo data
+              </div>
+            </div>
+          )}
+          <button
+            onClick={() => setSidebarCollapsed((c) => !c)}
+            className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-slate-100 cursor-pointer"
+            aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          >
+            {sidebarCollapsed ? (
+              <PanelLeftOpen className="h-4 w-4" />
+            ) : (
+              <PanelLeftClose className="h-4 w-4" />
+            )}
+          </button>
+        </div>
+
+        <nav className="flex-1 space-y-1 p-2.5" aria-label="Primary navigation">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeNav === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => setNav(item.id)}
+                className={cn(
+                  'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer',
+                  active
+                    ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100'
+                )}
+                title={sidebarCollapsed ? item.label : undefined}
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+              </button>
+            );
+          })}
+        </nav>
+
+        {!sidebarCollapsed && (
+          <div className="border-t border-slate-200 p-3 text-[11px] text-slate-500 dark:border-slate-800 dark:text-slate-400 space-y-1">
+            <div className="flex items-center justify-between">
+              <span>Demo clock</span>
+              <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                {clockDate} {clockTime}
+              </span>
+            </div>
+            <button
+              onClick={() => setShortcutsOpen(true)}
+              className="flex items-center gap-1.5 text-slate-500 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer"
+            >
+              <HelpCircle className="h-3.5 w-3.5" />
+              <span>Keyboard shortcuts (?)</span>
+            </button>
+          </div>
+        )}
+      </aside>
+
+      {/* Main Column */}
+      <div className="flex min-w-0 flex-1 flex-col pb-16 md:pb-0">
+        {/* Top Bar */}
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 lg:px-6 dark:border-slate-800 dark:bg-slate-900">
+          {/* Left: Org name (mobile) + Search / Command Palette */}
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="md:hidden text-sm font-semibold tracking-tight whitespace-nowrap shrink-0">
+              Apex HPC
+            </span>
+            <button
+              onClick={() => setCmdOpen(true)}
+              className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-500 hover:border-slate-300 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-400 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <Search className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden sm:inline whitespace-nowrap">Search athlete, programme, session...</span>
+              <span className="sm:hidden">Search</span>
+              <kbd className="hidden lg:inline rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-500 dark:border-slate-700 dark:bg-slate-900">
+                ⌘K
+              </kbd>
+            </button>
+          </div>
+
+          {/* Right: Role switcher (if >1 role), Bell, Demo menu, Theme, Avatar */}
+          <div className="flex items-center gap-2 shrink-0">
+            {/* Role switcher: only shown with roles this person holds */}
+            {activeUser.roles.length > 1 ? (
+              <div
+                className="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-800"
+                role="group"
+                aria-label="Role switcher"
+              >
+                {activeUser.roles.map((r) => (
+                  <button
+                    key={r}
+                    onClick={() => switchRole(r)}
+                    className={cn(
+                      'rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer',
+                      activeRole === r
+                        ? 'bg-indigo-600 text-white dark:bg-indigo-500'
+                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                    )}
+                  >
+                    {r}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <span className="hidden sm:inline text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                {activeRole}
+              </span>
+            )}
+
+            {/* Notification Bell (strictly neutral wording) */}
+            <Popover>
+              <PopoverTrigger asChild>
+                <button
+                  className="relative flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+                  aria-label="Notifications"
+                >
+                  <Bell className="h-4 w-4" />
+                  {unreadCount > 0 && (
+                    <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-indigo-600 px-1 text-[10px] font-semibold text-white tabular-nums">
+                      {unreadCount}
+                    </span>
+                  )}
+                </button>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="w-80 p-0">
+                <div className="flex items-center justify-between border-b border-slate-200 px-3.5 py-2.5 dark:border-slate-800">
+                  <span className="text-xs font-semibold">Notifications</span>
+                  {unreadCount > 0 && (
+                    <button
+                      onClick={markAllNotificationsRead}
+                      className="text-[11px] font-medium text-indigo-600 hover:underline dark:text-indigo-400 cursor-pointer"
+                    >
+                      Mark all read
+                    </button>
+                  )}
+                </div>
+                <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                  {visibleNotifications.length === 0 ? (
+                    <div className="p-4 text-center text-xs text-slate-500">
+                      No notifications for {activeRole}.
+                    </div>
+                  ) : (
+                    visibleNotifications.map((n) => (
+                      <button
+                        key={n.id}
+                        onClick={() => markNotificationRead(n.id)}
+                        className={cn(
+                          'w-full px-3.5 py-2.5 text-left text-xs transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/60 cursor-pointer',
+                          !n.read && 'bg-indigo-50/40 dark:bg-indigo-950/20'
+                        )}
+                      >
+                        <div className="text-slate-800 dark:text-slate-200">{n.message}</div>
+                        <div className="mt-1 font-mono text-[10px] text-slate-400 tabular-nums">
+                          {n.createdAt.replace('T', ' ')}
+                        </div>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </PopoverContent>
+            </Popover>
+
+            {/* Demo Menu (small, clearly "Demo only") */}
+            <Popover>
+              <PopoverTrigger asChild>
+                <button className="flex h-9 items-center gap-1.5 rounded-lg border border-dashed border-indigo-300 bg-indigo-50/60 px-2.5 text-xs font-medium text-indigo-700 hover:bg-indigo-100/70 dark:border-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300 dark:hover:bg-indigo-950/70 whitespace-nowrap shrink-0 cursor-pointer">
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  <span>Demo only</span>
+                </button>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="w-80 space-y-3.5 p-4">
+                <div className="flex items-center justify-between border-b border-slate-200 pb-2 dark:border-slate-800">
+                  <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    Demo Controls · Prototype
+                  </span>
+                  <button
+                    onClick={() => {
+                      resetDemoData();
+                      showActionToast('Demo data reset to initial seed', false);
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-rose-600 hover:underline dark:text-rose-400 cursor-pointer"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    Reset demo data
+                  </button>
+                </div>
+
+                {/* Persona Switcher */}
+                <div className="space-y-1.5">
+                  <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    Switch Persona
+                  </label>
+                  <select
+                    value={activeUserId}
+                    onChange={(e) => switchPersona(e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  >
+                    {personas.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} — {p.roles.join(' + ')}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Demo Clock */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                      <Clock className="h-3 w-3" /> Demo Clock
+                    </label>
+                    <span className="font-mono text-[11px] tabular-nums text-slate-600 dark:text-slate-300">
+                      {clockDate} {clockTime}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <input
+                      type="date"
+                      value={clockDate}
+                      onChange={(e) => setDemoClock(`${e.target.value}T${clockTime}`)}
+                      className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-mono dark:border-slate-700 dark:bg-slate-800"
+                    />
+                    <input
+                      type="time"
+                      value={clockTime}
+                      onChange={(e) => setDemoClock(`${clockDate}T${e.target.value}`)}
+                      className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-mono dark:border-slate-700 dark:bg-slate-800"
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {[
+                      { label: 'Tue 08:45', val: '2026-11-24T08:45' },
+                      { label: 'Tue 10:15', val: '2026-11-24T10:15' },
+                      { label: 'Tue 16:45', val: '2026-11-24T16:45' },
+                      { label: 'Wed 09:30', val: '2026-11-25T09:30' },
+                    ].map((preset) => (
+                      <button
+                        key={preset.val}
+                        onClick={() => setDemoClock(preset.val)}
+                        className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 cursor-pointer"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Simulate Events */}
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    Simulate Event
+                  </div>
+                  <div className="grid grid-cols-1 gap-1.5">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-8 text-[11px] justify-start px-2"
+                      onClick={() => showActionToast(simulateEvent('hooper'))}
+                    >
+                      Athlete submits Hooper
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-8 text-[11px] justify-start px-2"
+                      onClick={() => showActionToast(simulateEvent('medic-off-duty'), false)}
+                    >
+                      Medic goes off duty
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-8 text-[11px] justify-start px-2"
+                      onClick={() => showActionToast(simulateEvent('load-spike'), false)}
+                    >
+                      Load spike
+                    </Button>
+                  </div>
+                </div>
+
+                {/* UI State Simulator (loading / error / access denied) */}
+                <div className="space-y-1.5 border-t border-slate-200 pt-2.5 dark:border-slate-800">
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    State & Permission Check
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {(['ready', 'loading', 'error'] as const).map((mode) => (
+                      <button
+                        key={mode}
+                        onClick={() => setSimulatedViewState(mode)}
+                        className={cn(
+                          'rounded border px-2 py-0.5 text-[11px] capitalize cursor-pointer',
+                          simulatedViewState === mode
+                            ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                            : 'border-slate-200 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                        )}
+                      >
+                        {mode}
+                      </button>
+                    ))}
+                    <button
+                      onClick={() => setNav('access-denied')}
+                      className="inline-flex items-center gap-1 rounded border border-rose-200 bg-rose-50 px-2 py-0.5 text-[11px] text-rose-700 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-300 cursor-pointer"
+                    >
+                      <ShieldAlert className="h-3 w-3" />
+                      Access denied
+                    </button>
+                  </div>
+                </div>
+              </PopoverContent>
+            </Popover>
+
+            {/* Dark Mode Toggle */}
+            <button
+              onClick={toggleDarkMode}
+              className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+              aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+            >
+              {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
+
+            {/* User Avatar + Name */}
+            <div className="flex items-center gap-2 pl-1">
+              <div
+                className="flex h-8 w-8 items-center justify-center rounded-full bg-indigo-600 text-xs font-semibold text-white shrink-0"
+                title={`${activeUser.name} (${activeRole})`}
+              >
+                {initials}
+              </div>
+              <div className="hidden lg:block leading-tight">
+                <div className="text-xs font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                  {activeUser.name}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                  {activeRole}
+                </div>
+              </div>
+            </div>
+          </div>
+        </header>
+
+        {/* Breadcrumb Subheader */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-white/60 px-4 py-2 text-xs text-slate-500 lg:px-6 dark:border-slate-800/80 dark:bg-slate-900/40 dark:text-slate-400">
+          <div className="flex items-center gap-1.5">
+            <span>Apex HPC</span>
+            <ChevronRight className="h-3.5 w-3.5" />
+            <span>{activeRole}</span>
+            <ChevronRight className="h-3.5 w-3.5" />
+            <span className="font-medium text-slate-900 dark:text-slate-100">
+              {NAV_TITLES[activeNav]}
+            </span>
+          </div>
+          <div className="flex items-center gap-3 text-[11px] font-mono tabular-nums">
+            <span>Prototype · Demo data</span>
+            <span aria-hidden="true">·</span>
+            <span>
+              {clockDate} {clockTime}
+            </span>
+          </div>
+        </div>
+
+        {/* Viewport Content */}
+        <main className="flex-1 p-4 lg:p-6 max-w-[1600px] w-full mx-auto">
+          {children}
+        </main>
+      </div>
+
+      {/* Mobile Bottom Tab Bar (< 768px) */}
+      <nav
+        className="fixed bottom-0 left-0 right-0 z-40 flex md:hidden items-center justify-around border-t border-slate-200 bg-white/95 backdrop-blur-md h-14 px-1 dark:border-slate-800 dark:bg-slate-900/95"
+        aria-label="Mobile navigation"
+      >
+        {navItems.slice(0, 5).map((item) => {
+          const Icon = item.icon;
+          const active = activeNav === item.id;
+          return (
+            <button
+              key={item.id}
+              onClick={() => setNav(item.id)}
+              className={cn(
+                'flex flex-1 flex-col items-center justify-center min-h-[44px] py-1 text-[10px] font-medium cursor-pointer',
+                active
+                  ? 'text-indigo-600 dark:text-indigo-400'
+                  : 'text-slate-500 dark:text-slate-400'
+              )}
+            >
+              <Icon className="h-4 w-4 mb-0.5" />
+              <span className="truncate max-w-[64px]">{item.shortLabel}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      <CommandPalette open={cmdOpen} onOpenChange={setCmdOpen} />
+
+      <Dialog open={shortcutsOpen} onOpenChange={setShortcutsOpen}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Keyboard Shortcuts</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-2.5 text-xs">
+            <div className="flex items-center justify-between py-1 border-b border-slate-100 dark:border-slate-800">
+              <span className="text-slate-600 dark:text-slate-300">Open Command Palette</span>
+              <kbd className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono dark:border-slate-700 dark:bg-slate-800">
+                ⌘K / Ctrl+K
+              </kbd>
+            </div>
+            <div className="flex items-center justify-between py-1 border-b border-slate-100 dark:border-slate-800">
+              <span className="text-slate-600 dark:text-slate-300">Go to Calendar</span>
+              <kbd className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono dark:border-slate-700 dark:bg-slate-800">
+                G then C
+              </kbd>
+            </div>
+            <div className="flex items-center justify-between py-1 border-b border-slate-100 dark:border-slate-800">
+              <span className="text-slate-600 dark:text-slate-300">Go to Dashboard</span>
+              <kbd className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono dark:border-slate-700 dark:bg-slate-800">
+                G then D
+              </kbd>
+            </div>
+            <div className="flex items-center justify-between py-1">
+              <span className="text-slate-600 dark:text-slate-300">Show Shortcuts</span>
+              <kbd className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono dark:border-slate-700 dark:bg-slate-800">
+                ?
+              </kbd>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

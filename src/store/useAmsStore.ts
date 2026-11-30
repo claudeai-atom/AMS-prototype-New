@@ -1,0 +1,5186 @@
+import { create } from 'zustand';
+import {
+  buildTemplateStages,
+  createSeedData,
+  DEFAULT_DEMO_CLOCK,
+  type SeedState,
+} from '../data/seed';
+import {
+  canAddSubstitute,
+  canAssignPrivateSupervisor,
+  canEditOrCancelSession,
+  canEditProgramme,
+  canManageSessionLoad,
+  canMarkSessionAttendance,
+  canViewSessionDetails,
+  countUnmarkedInSession,
+  getDefaultCollectLoad,
+  getEligibleSupervisorRoles,
+  getProgrammeAthleteIds,
+  getSessionSupervisorIds,
+  isLoadCollectionAllowed,
+  isLoadCollectionSwitchable,
+  isPrivateSessionSpec,
+  isRehabSession,
+  isSessionCollectingLoad,
+  isSessionPrivate,
+  isSupervisorInRole,
+  sessionsOverlap,
+} from '../lib/privacy';
+import {
+  canClearOtherUnfit,
+  canCreateOrEditCaseFile,
+  canPhysioModifyLimits,
+  computeEffectiveAthleteState,
+  getInactionAlerts,
+  getPrimaryInjury,
+  getReportPermissions,
+  hasCaseOwner,
+  isCaseMedicNeeded,
+  isCaseOpen,
+  isInCaseCareTeam,
+  mapFineBodyAreaToLegacy,
+  moreRestrictiveAvailability,
+} from '../lib/caseRules';
+import {
+  addDays,
+  deriveSessionLifecycle,
+  diffDays,
+  formatDurationMins,
+  parseClock,
+  timeToMinutes,
+} from '../lib/utils';
+import type {
+  AppNotification,
+  Athlete,
+  AttendanceStatus,
+  AuditEntry,
+  AvailabilityStatus,
+  BodyAreaFine,
+  BodyMapPin,
+  BodySide,
+  CaseAssessment,
+  CaseFileRecord,
+  CaseIllnessRecord,
+  CaseInjuryItem,
+  CaseLimits,
+  CasePriority,
+  CaseReportEntry,
+  CentreSettings,
+  ClinicalNote,
+  ConfirmedDiagnosisRecord,
+  Gender,
+  HooperEntry,
+  InjuryType,
+  MedicalCase,
+  NotConductedReason,
+  PainValue,
+  ProblemHistory,
+  Programme,
+  ReportReasonCategory,
+  Role,
+  Roster,
+  RosterSport,
+  SessionType,
+  TrainingSession,
+} from '../types/ams';
+
+export type NavSection =
+  | 'calendar'
+  | 'dashboard'
+  | 'athletes'
+  | 'programmes'
+  | 'rosters'
+  | 'venues'
+  | 'readiness'
+  | 'rpe'
+  | 'morning-check'
+  | 'my-schedule'
+  | 'my-log'
+  | 'my-status'
+  | 'inbox'
+  | 'cases'
+  | 'session-detail'
+  | 'athlete-profile'
+  | 'access-denied';
+
+interface UndoSnapshot {
+  label: string;
+  data: SeedState & { deletedProgrammeAudits: AuditEntry[] };
+}
+
+export interface AmsStore extends SeedState {
+  demoClock: string;
+  activeUserId: string;
+  activeRole: Role;
+  activeNav: NavSection;
+  selectedSessionId: string | null;
+  selectedLoadSessionId: string | null;
+  selectedAthleteId: string | null;
+  selectedProgrammeId: string | null;
+  selectedCaseId: string | null;
+  darkMode: boolean;
+  simulatedViewState: 'ready' | 'loading' | 'error';
+  lastUndo: UndoSnapshot | null;
+  deletedProgrammeAudits: AuditEntry[];
+
+  // Navigation & Shell
+  setNav: (nav: NavSection) => void;
+  openSession: (sessionId: string) => void;
+  openSessionLoad: (sessionId: string) => void;
+  openAthleteProfile: (athleteId: string) => void;
+  openProgramme: (programmeId: string) => void;
+  openCase: (caseId: string) => void;
+  toggleDarkMode: () => void;
+  setSimulatedViewState: (mode: 'ready' | 'loading' | 'error') => void;
+
+  // Demo Controls & Persona
+  switchPersona: (userId: string) => void;
+  switchRole: (role: Role) => void;
+  setDemoClock: (clockIso: string) => void;
+  resetDemoData: () => void;
+  undoLastAction: () => void;
+  simulateEvent: (type: 'hooper' | 'medic-off-duty' | 'load-spike') => string;
+
+  // Notifications
+  markNotificationRead: (id: string) => void;
+  markAllNotificationsRead: () => void;
+
+  // Settings, Rosters, Venues, Programmes
+  updateSettings: (partial: Partial<CentreSettings>) => void;
+  updateLoadPlanRanges: (lowerPct: number, upperPct: number) => boolean;
+  createRoster: (input: {
+    name: string;
+    sport: RosterSport;
+    gender: Gender;
+    coachIds: string[];
+    teamManagerId: string;
+    athleteIds?: string[];
+  }) => string;
+  updateRoster: (
+    rosterId: string,
+    partial: {
+      name?: string;
+      sport?: RosterSport;
+      gender?: Gender;
+      coachIds?: string[];
+      teamManagerIds?: string[];
+      athleteIds?: string[];
+    }
+  ) => void;
+  updateRosterMembers: (rosterId: string, athleteIds: string[]) => void;
+  deleteRoster: (rosterId: string) => void;
+  createVenue: (input: { name: string; centre?: string; notes?: string }) => void;
+  updateVenue: (venueId: string, partial: { name?: string; centre?: string; notes?: string }) => void;
+  createProgramme: (
+    input: Omit<Programme, 'id' | 'audit' | 'ownerId' | 'ownerRole' | 'collaboratorIds'> & {
+      collaboratorIds?: string[];
+    }
+  ) => string;
+  updateProgramme: (id: string, partial: Partial<Programme>, reason: string) => void;
+  manageProgrammeCollaborators: (
+    programmeId: string,
+    collaboratorIds: string[],
+    reason: string
+  ) => void;
+  manageProgrammeParticipants: (
+    programmeId: string,
+    rosterIds: string[],
+    individualAthleteIds: string[],
+    reason: string
+  ) => void;
+  cancelProgramme: (programmeId: string, reason: string) => void;
+  deleteProgramme: (programmeId: string, reason: string) => void;
+
+  // Sessions & Attendance
+  scheduleSession: (input: {
+    title: string;
+    type: SessionType;
+    programmeId: string;
+    rosterId: string;
+    athleteIds?: string[];
+    venueId: string;
+    supervisorIds: string[];
+    supervisorRole: Role;
+    date: string;
+    startTime: string;
+    endTime: string;
+    notes?: string;
+    collectLoad?: boolean;
+    plannedEffort?: number;
+    recurringWeeks?: number;
+    reconstructedReason?: string;
+  }) => string;
+  editSession: (
+    sessionId: string,
+    partial: {
+      title?: string;
+      type?: SessionType;
+      venueId?: string;
+      supervisorIds?: string[];
+      supervisorRole?: Role;
+      athleteIds?: string[];
+      date?: string;
+      startTime?: string;
+      endTime?: string;
+      notes?: string;
+      collectLoad?: boolean;
+      plannedEffort?: number | null;
+    },
+    reason: string
+  ) => void;
+  rescheduleSession: (
+    sessionId: string,
+    newDate: string,
+    newStartTime: string,
+    newEndTime: string,
+    scope: 'this' | 'following',
+    reason: string
+  ) => void;
+  assignPrivateSupervisor: (
+    sessionId: string,
+    supervisorId: string,
+    supervisorRole: Role,
+    reason?: string
+  ) => void;
+  addSubstituteSupervisor: (
+    sessionId: string,
+    userId: string,
+    role: Role,
+    reason: string
+  ) => boolean;
+  addAthleteAfterStart: (sessionId: string, athleteId: string, reason: string) => boolean;
+  toggleAthleteAddedInError: (sessionId: string, athleteId: string, reason: string) => void;
+  updatePresentAttributes: (
+    sessionId: string,
+    athleteId: string,
+    attrs: { late?: boolean; leftEarly?: boolean; presentNote?: string }
+  ) => void;
+  toggleSessionCollectLoad: (sessionId: string, collectLoad: boolean) => void;
+  markAttendance: (
+    sessionId: string,
+    athleteId: string,
+    status: AttendanceStatus,
+    reason?: string
+  ) => void;
+  markAllPresent: (sessionId: string) => void;
+  updateSessionRpe: (
+    sessionId: string,
+    entries: Array<{
+      athleteId: string;
+      rpe?: number;
+      minutesOverride?: number;
+      isGroupEffort?: boolean;
+    }>
+  ) => void;
+  setSessionNotConducted: (
+    sessionId: string,
+    reason: NotConductedReason,
+    note: string
+  ) => void;
+  cancelSession: (sessionId: string, reason: string) => void;
+  deleteSession: (sessionId: string, reason: string) => void;
+  stopSessionSeries: (sessionId: string, reason: string) => void;
+  updateSessionNotes: (sessionId: string, notes: string) => void;
+  nudgeSupervisor: (sessionId: string) => void;
+  approveLeaveRecord: (sessionId: string, athleteId: string) => void;
+  recordLeaveForAthlete: (athleteId: string, date: string, reason: string) => void;
+
+  // Hooper & Readiness
+  submitHooperCheck: (input: {
+    athleteId: string;
+    sleep: number;
+    stress: number;
+    fatigue: number;
+    soreness: number;
+    sleepHours?: number;
+    painOrIllnessFlag?: boolean;
+    caseCheckIn?: HooperEntry['caseCheckIn'];
+  }) => void;
+  acknowledgeAthleteReadiness: (athleteId: string, note: string) => void;
+
+  // Medical, Cases, Return Plans & Physio
+  markAthleteAvailabilityStatus: (input: {
+    athleteId: string;
+    availability: 'Unfit' | 'Restricted';
+    reasonCategory: ReportReasonCategory;
+    occurredAt: string;
+    observation: string;
+    warningSigns: string[];
+    sourceSessionId?: string;
+    tookPartInSession?: boolean;
+    timeStopped?: string;
+    existingCaseChoice?: 'same' | 'different' | 'not_sure';
+    limits?: CaseLimits;
+    nextReviewDate?: string;
+    estimateStart?: string;
+    estimateEnd?: string;
+  }) => string | null;
+  clearOtherUnfit: (athleteId: string, reason: string) => { ok: boolean; error?: string };
+  requestMedicalReview: (athleteId: string, reason: string) => void;
+  toggleOnDuty: (medicId: string) => void;
+  setPrimaryMedic: (athleteId: string, medicId: string) => void;
+  claimCase: (caseId: string) => void;
+  assignClinicianToCase: (
+    caseId: string,
+    clinicianId: string,
+    clinicianRole: 'Medic' | 'Physiotherapist',
+    reason: string
+  ) => void;
+  advanceCaseStageToTreatment: (caseId: string) => void;
+  manageCareTeamPhysios: (caseId: string, physioIds: string[]) => void;
+  toggleMedicalHold: (caseId: string, hold: boolean, reason: string) => void;
+  updateCaseAvailability: (
+    caseId: string,
+    availability: AvailabilityStatus,
+    options: {
+      permittedActivities?: string[];
+      notAllowedActivities?: string[];
+      competitionAllowed?: boolean;
+      coachInstruction?: string;
+      nextReviewDate?: string;
+      estimateStart?: string;
+      estimateEnd?: string;
+      setMonitoringWhenFit?: boolean;
+      reason: string;
+    }
+  ) => { ok: boolean; error?: string };
+  markCaseReportedInError: (
+    caseId: string,
+    reason: string,
+    resetAffectedAttendance: boolean
+  ) => { ok: boolean; error?: string };
+  addClinicalNote: (
+    caseId: string,
+    note: Omit<ClinicalNote, 'id' | 'authorId' | 'authorName' | 'authorRole' | 'createdAt' | 'addenda'>
+  ) => void;
+  addNoteAddendum: (caseId: string, noteId: string, text: string) => void;
+  markNoteEnteredInError: (caseId: string, noteId: string, reason: string) => void;
+  addMeasurement: (caseId: string, label: string, value: string) => void;
+  toggleTask: (caseId: string, taskId: string) => void;
+  markFileReviewed: (caseId: string, fileId: string) => void;
+  releaseToAthlete: (caseId: string, summary: string) => void;
+  closeCase: (caseId: string, outcome: string, startReturnPeriod: boolean) => void;
+  reopenCase: (caseId: string, reason: string) => void;
+
+  // Case File, Multi-Injury, Assessments & Diagnosis
+  saveCaseFileDraft: (
+    caseId: string,
+    draft: Omit<CaseFileRecord, 'status' | 'assessments' | 'updatedAt'> & {
+      draftStep?: 1 | 2 | 3;
+    }
+  ) => { ok: boolean; error?: string };
+  createCaseFile: (
+    caseId: string,
+    input: {
+      problemType: 'Injury' | 'Illness';
+      problemTypeChangedReason?: string;
+      injuries: CaseInjuryItem[];
+      illness?: CaseIllnessRecord;
+      clinicalSeverityNote?: string;
+    }
+  ) => { ok: boolean; error?: string };
+  addInjuryToCaseFile: (
+    caseId: string,
+    injury: {
+      bodyArea: BodyAreaFine;
+      side: BodySide;
+      pin?: BodyMapPin;
+      exactLocationNote?: string;
+      injuryType: InjuryType;
+      onsetDate: string;
+      onsetTime?: string;
+      mainComplaint: string;
+      painNow?: PainValue;
+      history: ProblemHistory;
+      relatedCaseId?: string;
+      findings?: string;
+      markAsPrimary?: boolean;
+      primaryChangeReason?: string;
+    }
+  ) => { ok: boolean; error?: string; injuryId?: string };
+  updateCaseInjury: (
+    caseId: string,
+    injuryId: string,
+    partial: Partial<CaseInjuryItem>
+  ) => { ok: boolean; error?: string };
+  setPrimaryCaseInjury: (
+    caseId: string,
+    injuryId: string,
+    reason: string
+  ) => { ok: boolean; error?: string };
+  removeCaseInjury: (
+    caseId: string,
+    injuryId: string,
+    reason: string
+  ) => { ok: boolean; error?: string };
+  updateCaseFileIllness: (
+    caseId: string,
+    partial: Partial<CaseIllnessRecord>
+  ) => { ok: boolean; error?: string };
+  updateClinicalSeverityNote: (
+    caseId: string,
+    note: string
+  ) => { ok: boolean; error?: string };
+  saveWorkingImpression: (
+    caseId: string,
+    targetType: 'Injury' | 'Illness',
+    targetInjuryId: string | undefined,
+    text: string
+  ) => { ok: boolean; error?: string };
+  recordConfirmedDiagnosis: (
+    caseId: string,
+    targetType: 'Injury' | 'Illness',
+    targetInjuryId: string | undefined,
+    diagnosis: string,
+    code?: string,
+    reason?: string
+  ) => { ok: boolean; error?: string };
+  saveCaseAssessment: (
+    caseId: string,
+    assessment: Omit<
+      CaseAssessment,
+      'id' | 'authorId' | 'authorName' | 'authorRole' | 'addenda' | 'signedAt'
+    > & { id?: string }
+  ) => { ok: boolean; error?: string; assessmentId?: string };
+  addAssessmentAddendum: (
+    caseId: string,
+    assessmentId: string,
+    text: string
+  ) => { ok: boolean; error?: string };
+  markAssessmentEnteredInError: (
+    caseId: string,
+    assessmentId: string,
+    reason: string
+  ) => { ok: boolean; error?: string };
+  addCaseEvidenceFile: (
+    caseId: string,
+    name: string,
+    type: string
+  ) => { ok: boolean; error?: string; fileId?: string };
+
+  // Return Plan
+  initiateReturnPlan: (caseId: string, reviewDate: string) => void;
+  toggleCriterion: (caseId: string, stageNumber: number, criterionId: string) => void;
+  advanceOrChangeStage: (
+    caseId: string,
+    action: 'Advanced' | 'Held' | 'Stepped Back',
+    targetStageNumber: number,
+    reason: string
+  ) => void;
+  proposeStageChange: (caseId: string, toStage: number, rationale: string) => void;
+  decideStageProposal: (caseId: string, proposalId: string, approve: boolean, reason: string) => void;
+  recordConcern: (caseId: string, targetDecision: string, note: string) => void;
+
+  // Athlete Return Actions
+  athleteAskToReturn: (caseId: string) => void;
+  athleteNotReady: (caseId: string, note: string) => void;
+}
+
+const uid = (prefix: string) =>
+  `${prefix}-${Math.random().toString(36).slice(2, 8)}-${Date.now().toString(36)}`;
+
+function makeAudit(
+  state: Pick<AmsStore, 'demoClock' | 'activeUserId' | 'activeRole' | 'users'>,
+  field: string,
+  oldValue: string,
+  newValue: string,
+  reason?: string
+): AuditEntry {
+  const actor = state.users.find((u) => u.id === state.activeUserId);
+  return {
+    id: uid('aud'),
+    timestamp: state.demoClock,
+    actorId: state.activeUserId,
+    actorName: actor?.name ?? 'System',
+    actorRole: state.activeRole,
+    field,
+    oldValue,
+    newValue,
+    reason,
+  };
+}
+
+function captureSnapshot(state: AmsStore, label: string): UndoSnapshot {
+  return {
+    label,
+    data: {
+      users: state.users,
+      rosters: state.rosters,
+      venues: state.venues,
+      athletes: state.athletes,
+      hooperEntries: state.hooperEntries,
+      programmes: state.programmes,
+      sessions: state.sessions,
+      cases: state.cases,
+      acknowledgements: state.acknowledgements,
+      notifications: state.notifications,
+      performanceResults: state.performanceResults,
+      settings: state.settings,
+      deletedProgrammeAudits: state.deletedProgrammeAudits,
+    },
+  };
+}
+
+/**
+ * Evaluates 30-min post-session and next-morning reminders for Not Marked attendance.
+ * Never leaks private session titles or types in notification messages.
+ */
+function buildAttendanceReminders(
+  sessions: TrainingSession[],
+  existingNotifications: AppNotification[],
+  demoClock: string,
+  users: SeedState['users'] = []
+): AppNotification[] {
+  const { date: today, minutes: nowMins } = parseClock(demoClock);
+  const existingKeys = new Set(
+    existingNotifications.map((n) => n.reminderKey).filter((k): k is string => Boolean(k))
+  );
+  const added: AppNotification[] = [];
+
+  for (const sess of sessions) {
+    if (sess.explicitState === 'Cancelled' || sess.outcome === 'Not Conducted') continue;
+    const endMins = timeToMinutes(sess.endTime);
+    const pastThirtyMin =
+      (sess.date === today && nowMins >= endMins + 30) || sess.date < today;
+    const nextMorning =
+      sess.date < today && diffDays(sess.date, today) >= 1 && nowMins >= timeToMinutes('08:00');
+    const supIds = getSessionSupervisorIds(sess);
+    const priv = isSessionPrivate(sess);
+
+    // 1. Unmarked attendance reminders
+    const unmarked = countUnmarkedInSession(sess, demoClock);
+    if (unmarked > 0 && supIds.length > 0) {
+      for (const supId of supIds) {
+        if (pastThirtyMin) {
+          const key30 = `rem-30m-${sess.id}-${supId}`;
+          if (!existingKeys.has(key30)) {
+            existingKeys.add(key30);
+            added.push({
+              id: uid('notif'),
+              targetUserId: supId,
+              targetRole: sess.supervisorRole,
+              sessionId: sess.id,
+              reminderKey: key30,
+              message: priv
+                ? 'Attendance reminder: unmarked attendance on a private session (30 min post-session).'
+                : `Attendance reminder: ${unmarked} athlete(s) remain unmarked 30 min after "${sess.title}".`,
+              createdAt: demoClock,
+              read: false,
+            });
+          }
+        }
+        if (nextMorning) {
+          const keyAm = `rem-am-${sess.id}-${supId}`;
+          if (!existingKeys.has(keyAm)) {
+            existingKeys.add(keyAm);
+            added.push({
+              id: uid('notif'),
+              targetUserId: supId,
+              targetRole: sess.supervisorRole,
+              sessionId: sess.id,
+              reminderKey: keyAm,
+              message: priv
+                ? 'Morning reminder: unmarked attendance on a recent private session.'
+                : `Morning reminder: ${unmarked} athlete(s) remain unmarked on "${sess.title}" (${sess.date}).`,
+              createdAt: demoClock,
+              read: false,
+            });
+          }
+        }
+      }
+    }
+
+    // 2. Staff-rated load reminders (30 min after end & next morning)
+    const lc = deriveSessionLifecycle(sess, demoClock);
+    if (lc === 'Completed' && !priv && isSessionCollectingLoad(sess)) {
+      const missingLoadCount = sess.athleteIds.filter((aId) => {
+        const rec = sess.attendance[aId];
+        return rec && !rec.addedInError && rec.status === 'Present' && typeof rec.rpe !== 'number';
+      }).length;
+
+      if (missingLoadCount > 0) {
+        const eligibleTargets: Array<{ userId: string; role: Role }> = [];
+        for (const u of users) {
+          for (const r of u.roles) {
+            if (isRehabSession(sess)) {
+              if ((r === 'Medic' || r === 'Physiotherapist') && isSupervisorInRole(sess, u.id, r)) {
+                eligibleTargets.push({ userId: u.id, role: r });
+              }
+            } else {
+              if ((r === 'Coach' || r === 'S&C Coach') && isSupervisorInRole(sess, u.id, r)) {
+                eligibleTargets.push({ userId: u.id, role: r });
+              }
+            }
+          }
+        }
+        if (!isRehabSession(sess) && eligibleTargets.length === 0) {
+          for (const u of users) {
+            if (u.roles.includes('Admin')) {
+              eligibleTargets.push({ userId: u.id, role: 'Admin' });
+            }
+          }
+        }
+
+        for (const t of eligibleTargets) {
+          if (pastThirtyMin) {
+            const key30 = `rem-load-30m-${sess.id}-${t.userId}-${t.role}`;
+            if (!existingKeys.has(key30)) {
+              existingKeys.add(key30);
+              added.push({
+                id: uid('notif'),
+                targetUserId: t.userId,
+                targetRole: t.role,
+                sessionId: sess.id,
+                reminderKey: key30,
+                message: `Staff-rated load reminder: ${missingLoadCount} Present athlete(s) missing effort rating on "${sess.title}".`,
+                createdAt: demoClock,
+                read: false,
+              });
+            }
+          }
+          if (nextMorning) {
+            const keyAm = `rem-load-am-${sess.id}-${t.userId}-${t.role}`;
+            if (!existingKeys.has(keyAm)) {
+              existingKeys.add(keyAm);
+              added.push({
+                id: uid('notif'),
+                targetUserId: t.userId,
+                targetRole: t.role,
+                sessionId: sess.id,
+                reminderKey: keyAm,
+                message: `Morning load reminder: ${missingLoadCount} Present athlete(s) still missing effort rating on "${sess.title}" (${sess.date}).`,
+                createdAt: demoClock,
+                read: false,
+              });
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return added.length > 0 ? [...added, ...existingNotifications] : existingNotifications;
+}
+
+function buildCaseInactionNotifications(
+  cases: MedicalCase[],
+  athletes: Athlete[],
+  existingNotifications: AppNotification[],
+  demoClock: string
+): AppNotification[] {
+  const existingKeys = new Set(
+    existingNotifications.map((n) => n.reminderKey).filter(Boolean) as string[]
+  );
+  const added: AppNotification[] = [];
+
+  for (const c of cases) {
+    if (!isCaseOpen(c)) continue;
+    const ath = athletes.find((a) => a.id === c.athleteId);
+    const athName = ath?.name ?? 'Athlete';
+    const alerts = getInactionAlerts(c, demoClock);
+
+    if (alerts.unclaimedAlertAdmin) {
+      const key = `case-unclaimed-admin-${c.id}-${c.priority}`;
+      if (!existingKeys.has(key)) {
+        existingKeys.add(key);
+        added.push({
+          id: uid('notif'),
+          targetRole: 'Admin',
+          reminderKey: key,
+          message:
+            c.priority === 'Urgent'
+              ? `Urgent unclaimed report for ${athName} requires assignment.`
+              : `Unclaimed report for ${athName} has waited over 2h without an owner.`,
+          createdAt: demoClock,
+          read: false,
+          linkView: 'dashboard',
+        });
+      }
+    }
+
+    if (isCaseMedicNeeded(c, demoClock)) {
+      const key = `case-medic-needed-${c.id}-${c.assignedPhysioId ? '24h' : 'init'}`;
+      if (!existingKeys.has(key)) {
+        existingKeys.add(key);
+        added.push({
+          id: uid('notif'),
+          targetRole: 'Medic',
+          reminderKey: key,
+          message:
+            c.priority === 'Urgent'
+              ? `Medic needed: Urgent case for ${athName}.`
+              : `Medic needed: Case for ${athName} requires Medic review.`,
+          createdAt: demoClock,
+          read: false,
+          linkView: 'cases',
+        });
+      }
+    }
+
+    const ownerId = c.assignedMedicId || c.assignedPhysioId;
+    if (alerts.ownerInactionAlert && ownerId) {
+      const key = `case-owner-inaction-${c.id}-${c.lastClinicalActionAt}`;
+      if (!existingKeys.has(key)) {
+        existingKeys.add(key);
+        added.push({
+          id: uid('notif'),
+          targetUserId: ownerId,
+          reminderKey: key,
+          message: `Case for ${athName} has had no clinical action for over 24h.`,
+          createdAt: demoClock,
+          read: false,
+          linkView: 'cases',
+        });
+      }
+    }
+
+    if (alerts.adminEscalationAlert) {
+      const key = `case-admin-escalation-${c.id}-${c.lastClinicalActionAt}`;
+      if (!existingKeys.has(key)) {
+        existingKeys.add(key);
+        added.push({
+          id: uid('notif'),
+          targetRole: 'Admin',
+          reminderKey: key,
+          message: `Case for ${athName} has had no clinical action for 28h — reassignment available.`,
+          createdAt: demoClock,
+          read: false,
+          linkView: 'dashboard',
+        });
+      }
+    }
+  }
+
+  return added.length > 0 ? [...added, ...existingNotifications] : existingNotifications;
+}
+
+function syncAthleteFromCases(ath: Athlete, cases: MedicalCase[]): Athlete {
+  const eff = computeEffectiveAthleteState(ath.id, cases, ath.otherAvailability);
+  return {
+    ...ath,
+    availability: eff.availability,
+    permittedActivities: eff.permittedActivities,
+    notAllowedActivities: eff.notAllowedActivities,
+    competitionAllowed: eff.competitionAllowed,
+    coachInstruction: eff.coachInstruction,
+    nextReviewDate: eff.nextReviewDate,
+    estimateStart: eff.estimateStart,
+    estimateEnd: eff.estimateEnd,
+  };
+}
+
+function syncSessionsOnClockAdvance(
+  sessions: TrainingSession[],
+  athletes: Athlete[],
+  cases: MedicalCase[],
+  demoClock: string
+): { sessions: TrainingSession[]; cases: MedicalCase[] } {
+  const { date: today } = parseClock(demoClock);
+  let nextCases = cases;
+
+  const nextSessions = sessions.map((sess) => {
+    if (
+      sess.explicitState === 'Cancelled' ||
+      sess.outcome === 'Not Conducted' ||
+      sess.explicitState === 'Completed'
+    ) {
+      return sess;
+    }
+    const sessStartIso = `${sess.date}T${sess.startTime}`;
+    if (sessStartIso <= demoClock && !sess.snapshotFrozen) {
+      const nextSnap = { ...sess.availabilitySnapshot };
+      const nextAtt = { ...sess.attendance };
+      for (const aid of sess.athleteIds) {
+        const ath = athletes.find((a) => a.id === aid);
+        if (!ath) continue;
+        const eff = computeEffectiveAthleteState(aid, nextCases, ath.otherAvailability);
+        nextSnap[aid] = {
+          status: eff.availability,
+          permitted: [...eff.permittedActivities],
+          notAllowed: [...eff.notAllowedActivities],
+          competitionAllowed: eff.competitionAllowed,
+          coachInstruction: eff.coachInstruction,
+          reviewOverdue: Boolean(eff.nextReviewDate && eff.nextReviewDate < today),
+        };
+        const curAtt = nextAtt[aid];
+        if (
+          eff.hasMedicalUnfit &&
+          eff.primaryCase &&
+          (!curAtt || curAtt.status === 'Not Marked') &&
+          !curAtt?.addedInError
+        ) {
+          const prevStatus = curAtt?.status ?? 'Not Marked';
+          nextAtt[aid] = {
+            ...curAtt,
+            athleteId: aid,
+            status: 'Unfit',
+            unfitDerived: true,
+            derivedFromCaseId: eff.primaryCase.id,
+            reason: 'Unfit (derived)',
+          };
+          const primaryId = eff.primaryCase.id;
+          nextCases = nextCases.map((c) =>
+            c.id === primaryId
+              ? {
+                  ...c,
+                  affectedAttendance: [
+                    ...(c.affectedAttendance ?? []),
+                    {
+                      sessionId: sess.id,
+                      athleteId: aid,
+                      kind: 'UnfitDerived',
+                      previousStatus: prevStatus,
+                    },
+                  ],
+                }
+              : c
+          );
+        }
+      }
+      return {
+        ...sess,
+        snapshotFrozen: true,
+        availabilitySnapshot: nextSnap,
+        attendance: nextAtt,
+      };
+    }
+    return sess;
+  });
+
+  return { sessions: nextSessions, cases: nextCases };
+}
+
+function updateUpcomingSessionSnapshotsForAthlete(
+  sessions: TrainingSession[],
+  athlete: Athlete,
+  cases: MedicalCase[],
+  demoClock: string,
+  excludeSessionId?: string
+): TrainingSession[] {
+  const { date: today } = parseClock(demoClock);
+  const eff = computeEffectiveAthleteState(athlete.id, cases, athlete.otherAvailability);
+  return sessions.map((sess) => {
+    if (sess.id === excludeSessionId) return sess;
+    if (
+      sess.explicitState === 'Cancelled' ||
+      sess.outcome === 'Not Conducted' ||
+      sess.snapshotFrozen
+    ) {
+      return sess;
+    }
+    const sessStartIso = `${sess.date}T${sess.startTime}`;
+    if (sessStartIso <= demoClock) return sess;
+    if (!sess.athleteIds.includes(athlete.id)) return sess;
+    return {
+      ...sess,
+      availabilitySnapshot: {
+        ...sess.availabilitySnapshot,
+        [athlete.id]: {
+          status: eff.availability,
+          permitted: [...eff.permittedActivities],
+          notAllowed: [...eff.notAllowedActivities],
+          competitionAllowed: eff.competitionAllowed,
+          coachInstruction: eff.coachInstruction,
+          reviewOverdue: Boolean(eff.nextReviewDate && eff.nextReviewDate < today),
+        },
+      },
+    };
+  });
+}
+
+const initialSeed = createSeedData();
+const initialSyncedAthletes = initialSeed.athletes.map((a) =>
+  syncAthleteFromCases(a, initialSeed.cases)
+);
+const initialSyncedStart = syncSessionsOnClockAdvance(
+  initialSeed.sessions,
+  initialSyncedAthletes,
+  initialSeed.cases,
+  DEFAULT_DEMO_CLOCK
+);
+const initialWithReminders = buildAttendanceReminders(
+  initialSyncedStart.sessions,
+  initialSeed.notifications,
+  DEFAULT_DEMO_CLOCK,
+  initialSeed.users
+);
+const initialNotifications = buildCaseInactionNotifications(
+  initialSyncedStart.cases,
+  initialSyncedAthletes,
+  initialWithReminders,
+  DEFAULT_DEMO_CLOCK
+);
+
+export const useAmsStore = create<AmsStore>((set, get) => ({
+  ...initialSeed,
+  athletes: initialSyncedAthletes,
+  sessions: initialSyncedStart.sessions,
+  cases: initialSyncedStart.cases,
+  notifications: initialNotifications,
+  demoClock: DEFAULT_DEMO_CLOCK,
+  activeUserId: 'user-anil',
+  activeRole: 'Admin',
+  activeNav: 'calendar',
+  selectedSessionId: null,
+  selectedLoadSessionId: null,
+  selectedAthleteId: null,
+  selectedProgrammeId: null,
+  selectedCaseId: null,
+  darkMode: false,
+  simulatedViewState: 'ready',
+  lastUndo: null,
+  deletedProgrammeAudits: [],
+
+  setNav: (nav) => set({ activeNav: nav }),
+
+  openSession: (sessionId) =>
+    set({ selectedSessionId: sessionId, activeNav: 'session-detail' }),
+
+  openSessionLoad: (sessionId) =>
+    set({ selectedLoadSessionId: sessionId, activeNav: 'rpe' }),
+
+  openAthleteProfile: (athleteId) =>
+    set({ selectedAthleteId: athleteId, activeNav: 'athlete-profile' }),
+
+  openProgramme: (programmeId) =>
+    set({ selectedProgrammeId: programmeId, activeNav: 'programmes' }),
+
+  openCase: (caseId) => {
+    const state = get();
+    const role = state.activeRole;
+    const targetCase = state.cases.find((c) => c.id === caseId);
+    if (
+      (role !== 'Medic' && role !== 'Physiotherapist') ||
+      (targetCase && !isInCaseCareTeam(targetCase, state.activeUserId, role) && hasCaseOwner(targetCase))
+    ) {
+      set({ selectedCaseId: caseId, activeNav: 'access-denied' });
+      return;
+    }
+    set({ selectedCaseId: caseId, activeNav: 'cases' });
+  },
+
+  toggleDarkMode: () =>
+    set((state) => {
+      const next = !state.darkMode;
+      if (typeof document !== 'undefined') {
+        document.documentElement.classList.toggle('dark', next);
+      }
+      return { darkMode: next };
+    }),
+
+  setSimulatedViewState: (mode) => set({ simulatedViewState: mode }),
+
+  switchPersona: (userId) =>
+    set((state) => {
+      const user = state.users.find((u) => u.id === userId);
+      if (!user) return state;
+      const nextRole = user.roles[0];
+      return {
+        activeUserId: userId,
+        activeRole: nextRole,
+        activeNav: 'calendar',
+        selectedCaseId: null,
+        selectedSessionId: null,
+        selectedProgrammeId: null,
+        selectedAthleteId: user.athleteId ?? null,
+      };
+    }),
+
+  switchRole: (role) =>
+    set((state) => {
+      const user = state.users.find((u) => u.id === state.activeUserId);
+      if (!user || !user.roles.includes(role)) return state;
+      const isClinical = role === 'Medic' || role === 'Physiotherapist';
+      return {
+        activeRole: role,
+        activeNav: 'calendar',
+        selectedCaseId: isClinical ? state.selectedCaseId : null,
+        selectedSessionId: null,
+        selectedProgrammeId: null,
+      };
+    }),
+
+  setDemoClock: (clockIso) =>
+    set((state) => {
+      const synced = syncSessionsOnClockAdvance(
+        state.sessions,
+        state.athletes,
+        state.cases,
+        clockIso
+      );
+      const withAttReminders = buildAttendanceReminders(
+        synced.sessions,
+        state.notifications,
+        clockIso,
+        state.users
+      );
+      const withCaseAlerts = buildCaseInactionNotifications(
+        synced.cases,
+        state.athletes,
+        withAttReminders,
+        clockIso
+      );
+      return {
+        demoClock: clockIso,
+        sessions: synced.sessions,
+        cases: synced.cases,
+        notifications: withCaseAlerts,
+      };
+    }),
+
+  resetDemoData: () => {
+    const fresh = createSeedData();
+    const syncedAthletes = fresh.athletes.map((a) =>
+      syncAthleteFromCases(a, fresh.cases)
+    );
+    const syncedStart = syncSessionsOnClockAdvance(
+      fresh.sessions,
+      syncedAthletes,
+      fresh.cases,
+      DEFAULT_DEMO_CLOCK
+    );
+    const withAtt = buildAttendanceReminders(
+      syncedStart.sessions,
+      fresh.notifications,
+      DEFAULT_DEMO_CLOCK,
+      fresh.users
+    );
+    const withAll = buildCaseInactionNotifications(
+      syncedStart.cases,
+      syncedAthletes,
+      withAtt,
+      DEFAULT_DEMO_CLOCK
+    );
+    set({
+      ...fresh,
+      athletes: syncedAthletes,
+      sessions: syncedStart.sessions,
+      cases: syncedStart.cases,
+      notifications: withAll,
+      demoClock: DEFAULT_DEMO_CLOCK,
+      activeUserId: 'user-anil',
+      activeRole: 'Admin',
+      activeNav: 'calendar',
+      selectedSessionId: null,
+      selectedLoadSessionId: null,
+      selectedAthleteId: null,
+      selectedProgrammeId: null,
+      selectedCaseId: null,
+      simulatedViewState: 'ready',
+      lastUndo: null,
+      deletedProgrammeAudits: [],
+    });
+  },
+
+  undoLastAction: () =>
+    set((state) => {
+      if (!state.lastUndo) return state;
+      return {
+        ...state.lastUndo.data,
+        lastUndo: null,
+      };
+    }),
+
+  simulateEvent: (type) => {
+    const state = get();
+    const { date: today } = parseClock(state.demoClock);
+    if (type === 'hooper') {
+      const existing = state.hooperEntries.find(
+        (h) => h.athleteId === 'ath-riya' && h.date === today
+      );
+      if (!existing) {
+        get().submitHooperCheck({
+          athleteId: 'ath-riya',
+          sleep: 2,
+          stress: 2,
+          fatigue: 2,
+          soreness: 2,
+          sleepHours: 8.0,
+          painOrIllnessFlag: false,
+        });
+      }
+      return 'Riya Menon submitted today’s Morning Check (Hooper 8).';
+    }
+    if (type === 'medic-off-duty') {
+      set((s) => ({
+        users: s.users.map((u) =>
+          u.id === 'user-meera' ? { ...u, onDuty: false } : u
+        ),
+        notifications: [
+          {
+            id: uid('notif'),
+            targetRole: 'Admin',
+            message: 'On-duty medical roster updated: Dr. Meera Rao is now off duty.',
+            createdAt: s.demoClock,
+            read: false,
+          },
+          ...s.notifications,
+        ],
+      }));
+      return 'Dr. Meera Rao toggled Off Duty.';
+    }
+    set((s) => ({
+      sessions: s.sessions.map((sess) => {
+        if (sess.date === today && sess.rosterId === 'roster-badminton' && !isSessionPrivate(sess)) {
+          const rec = sess.attendance['ath-nikhil'];
+          if (rec) {
+            return {
+              ...sess,
+              attendance: {
+                ...sess.attendance,
+                'ath-nikhil': {
+                  ...rec,
+                  status: 'Present',
+                  rpe: 10,
+                  minutesOverride: 150,
+                },
+              },
+            };
+          }
+        }
+        return sess;
+      }),
+    }));
+    return 'Simulated high session RPE load spike (1500 AU) for Niharika Subramanian.';
+  },
+
+  markNotificationRead: (id) =>
+    set((s) => ({
+      notifications: s.notifications.map((n) => (n.id === id ? { ...n, read: true } : n)),
+    })),
+
+  markAllNotificationsRead: () =>
+    set((s) => ({
+      notifications: s.notifications.map((n) => ({ ...n, read: true })),
+    })),
+
+  updateSettings: (partial) =>
+    set((s) => ({
+      lastUndo: captureSnapshot(s, 'Update centre settings'),
+      settings: { ...s.settings, ...partial },
+    })),
+
+  updateLoadPlanRanges: (lowerPct, upperPct) => {
+    const s = get();
+    if (s.activeRole !== 'Admin') return false;
+    if (
+      !Number.isFinite(lowerPct) ||
+      !Number.isFinite(upperPct) ||
+      lowerPct <= 0 ||
+      lowerPct >= 100 ||
+      upperPct <= 100 ||
+      upperPct > 200
+    ) {
+      return false;
+    }
+    const actor = s.users.find((u) => u.id === s.activeUserId);
+    const roundedLower = Math.round(lowerPct);
+    const roundedUpper = Math.round(upperPct);
+    set((prev) => ({
+      lastUndo: captureSnapshot(prev, 'Update Weekly load vs plan ranges'),
+      settings: {
+        ...prev.settings,
+        loadPlanLowerPct: roundedLower,
+        loadPlanUpperPct: roundedUpper,
+        loadPlanRangeUpdatedBy: actor?.name ?? 'Admin',
+        loadPlanRangeUpdatedAt: prev.demoClock,
+      },
+    }));
+    return true;
+  },
+
+  createRoster: (input) => {
+    const id = uid('roster');
+    const memberIds = input.athleteIds ?? [];
+    set((s) => {
+      const newRoster: Roster = {
+        id,
+        name: input.name,
+        sport: input.sport,
+        gender: input.gender,
+        coachIds: input.coachIds,
+        teamManagerIds: [input.teamManagerId],
+        athleteIds: memberIds,
+      };
+      return {
+        lastUndo: captureSnapshot(s, `Create roster ${input.name}`),
+        rosters: [...s.rosters, newRoster],
+        athletes: s.athletes.map((a) =>
+          memberIds.includes(a.id) ? { ...a, rosterId: id } : a
+        ),
+      };
+    });
+    return id;
+  },
+
+  updateRoster: (rosterId, partial) =>
+    set((s) => {
+      const existing = s.rosters.find((r) => r.id === rosterId);
+      if (!existing) return s;
+      const nextMemberIds = partial.athleteIds ?? existing.athleteIds;
+      return {
+        lastUndo: captureSnapshot(s, `Update roster ${partial.name ?? existing.name}`),
+        rosters: s.rosters.map((r) =>
+          r.id === rosterId
+            ? {
+                ...r,
+                ...partial,
+                athleteIds: nextMemberIds,
+              }
+            : r
+        ),
+        athletes: s.athletes.map((a) => {
+          if (nextMemberIds.includes(a.id)) return { ...a, rosterId };
+          if (a.rosterId === rosterId) return { ...a, rosterId: '' };
+          return a;
+        }),
+      };
+    }),
+
+  updateRosterMembers: (rosterId, athleteIds) =>
+    set((s) => ({
+      lastUndo: captureSnapshot(s, 'Update roster members'),
+      rosters: s.rosters.map((r) => (r.id === rosterId ? { ...r, athleteIds } : r)),
+      athletes: s.athletes.map((a) => {
+        if (athleteIds.includes(a.id)) return { ...a, rosterId };
+        if (a.rosterId === rosterId) return { ...a, rosterId: '' };
+        return a;
+      }),
+    })),
+
+  deleteRoster: (rosterId) =>
+    set((s) => {
+      const target = s.rosters.find((r) => r.id === rosterId);
+      if (!target) return s;
+      return {
+        lastUndo: captureSnapshot(s, `Delete roster ${target.name}`),
+        rosters: s.rosters.filter((r) => r.id !== rosterId),
+        programmes: s.programmes.map((p) => ({
+          ...p,
+          rosterIds: p.rosterIds.filter((rid) => rid !== rosterId),
+        })),
+        athletes: s.athletes.map((a) =>
+          a.rosterId === rosterId ? { ...a, rosterId: '' } : a
+        ),
+        sessions: s.sessions.map((sess) => {
+          if (sess.rosterId !== rosterId) return sess;
+          const lc = deriveSessionLifecycle(sess, s.demoClock);
+          if (lc === 'Upcoming') {
+            return {
+              ...sess,
+              rosterId: '',
+              rosterNameSnapshot: undefined,
+              audit: [
+                ...sess.audit,
+                makeAudit(s, 'Roster Assignment', target.name, 'Removed', 'Roster deleted'),
+              ],
+            };
+          }
+          return {
+            ...sess,
+            rosterId: '',
+            rosterNameSnapshot: sess.rosterNameSnapshot ?? target.name,
+          };
+        }),
+      };
+    }),
+
+  createVenue: (input) =>
+    set((s) => ({
+      lastUndo: captureSnapshot(s, `Create venue ${input.name}`),
+      venues: [
+        ...s.venues,
+        {
+          id: uid('venue'),
+          name: input.name,
+          centre: input.centre?.trim() || undefined,
+          notes: input.notes?.trim() || undefined,
+        },
+      ],
+    })),
+
+  updateVenue: (venueId, partial) =>
+    set((s) => ({
+      lastUndo: captureSnapshot(s, 'Update venue'),
+      venues: s.venues.map((v) =>
+        v.id === venueId
+          ? {
+              ...v,
+              name: partial.name !== undefined ? partial.name.trim() : v.name,
+              centre: partial.centre !== undefined ? partial.centre.trim() || undefined : v.centre,
+              notes: partial.notes !== undefined ? partial.notes.trim() || undefined : v.notes,
+            }
+          : v
+      ),
+    })),
+
+  createProgramme: (input) => {
+    const state = get();
+    if (state.activeRole === 'Athlete') return '';
+    const { date: today } = parseClock(state.demoClock);
+    if (input.endDate < input.startDate || input.endDate < today) {
+      return '';
+    }
+    const nameKey = input.name.trim().toLowerCase();
+    const duplicate = state.programmes.some(
+      (p) =>
+        p.sport === input.sport &&
+        p.status !== 'Cancelled' &&
+        p.name.trim().toLowerCase() === nameKey
+    );
+    if (duplicate) return '';
+
+    const id = uid('prog');
+    const derivedStatus: Programme['status'] =
+      input.startDate > today ? 'Upcoming' : 'Ongoing';
+    set((s) => ({
+      lastUndo: captureSnapshot(s, `Create programme ${input.name}`),
+      programmes: [
+        ...s.programmes,
+        {
+          ...input,
+          name: input.name.trim(),
+          id,
+          status: input.status ?? derivedStatus,
+          ownerId: s.activeUserId,
+          ownerRole: s.activeRole,
+          collaboratorIds: input.collaboratorIds ?? [],
+          audit: [makeAudit(s, 'Programme', 'None', `Created (${derivedStatus})`)],
+        },
+      ],
+    }));
+    return id;
+  },
+
+  updateProgramme: (id, partial, reason) =>
+    set((s) => {
+      const target = s.programmes.find((p) => p.id === id);
+      const actor = s.users.find((u) => u.id === s.activeUserId);
+      if (!target || !canEditProgramme(target, actor, s.activeRole)) return s;
+      if (target.status === 'Completed' || target.status === 'Cancelled') return s;
+
+      if (partial.endDate && partial.startDate && partial.endDate < partial.startDate) {
+        return s;
+      }
+
+      if (target.status === 'Ongoing' && partial.endDate && partial.endDate < target.endDate) {
+        // Ongoing: shorten endDate only to the last session with attendance marked or Not Conducted
+        const progSessions = s.sessions.filter((sess) => sess.programmeId === id);
+        let latestLockedDate: string | null = null;
+        for (const sess of progSessions) {
+          const hasAttendanceMarked = Object.values(sess.attendance).some(
+            (r) => r.status !== 'Not Marked'
+          );
+          if (hasAttendanceMarked || sess.outcome === 'Not Conducted') {
+            if (!latestLockedDate || sess.date > latestLockedDate) {
+              latestLockedDate = sess.date;
+            }
+          }
+        }
+        if (latestLockedDate && partial.endDate < latestLockedDate) {
+          return s;
+        }
+      }
+
+      return {
+        lastUndo: captureSnapshot(s, 'Update programme'),
+        programmes: s.programmes.map((p) =>
+          p.id === id
+            ? {
+                ...p,
+                ...partial,
+                audit: [
+                  ...p.audit,
+                  makeAudit(s, 'Programme', p.status, partial.status ?? 'Updated', reason),
+                ],
+              }
+            : p
+        ),
+      };
+    }),
+
+  manageProgrammeCollaborators: (programmeId, collaboratorIds, reason) =>
+    set((s) => {
+      const target = s.programmes.find((p) => p.id === programmeId);
+      const actor = s.users.find((u) => u.id === s.activeUserId);
+      if (!target || !canEditProgramme(target, actor, s.activeRole)) return s;
+      if (target.status === 'Completed' || target.status === 'Cancelled') return s;
+      // Removing a collaborator keeps all their sessions (managed by the owner)
+      return {
+        lastUndo: captureSnapshot(s, 'Update programme collaborators'),
+        programmes: s.programmes.map((p) =>
+          p.id === programmeId
+            ? {
+                ...p,
+                collaboratorIds,
+                audit: [
+                  ...p.audit,
+                  makeAudit(
+                    s,
+                    'Collaborators',
+                    `${p.collaboratorIds.length} staff`,
+                    `${collaboratorIds.length} staff`,
+                    reason
+                  ),
+                ],
+              }
+            : p
+        ),
+      };
+    }),
+
+  manageProgrammeParticipants: (programmeId, rosterIds, individualAthleteIds, reason) =>
+    set((s) => {
+      const target = s.programmes.find((p) => p.id === programmeId);
+      const actor = s.users.find((u) => u.id === s.activeUserId);
+      if (!target || !canEditProgramme(target, actor, s.activeRole)) return s;
+      if (target.status === 'Completed' || target.status === 'Cancelled') return s;
+
+      const oldPool = new Set(getProgrammeAthleteIds(target, s.rosters));
+      const updatedProg: Programme = { ...target, rosterIds, individualAthleteIds };
+      const newPool = new Set(getProgrammeAthleteIds(updatedProg, s.rosters));
+
+      const removedAthletes = new Set([...oldPool].filter((id) => !newPool.has(id)));
+      const addedAthletes = [...newPool].filter((id) => !oldPool.has(id));
+
+      // Upcoming sessions sync: removed athletes drop from Upcoming sessions only;
+      // added athletes join from the next Upcoming non-private session onward.
+      const upcomingIdsSorted = s.sessions
+        .filter(
+          (sess) =>
+            sess.programmeId === programmeId &&
+            deriveSessionLifecycle(sess, s.demoClock) === 'Upcoming' &&
+            !isSessionPrivate(sess)
+        )
+        .sort((a, b) => `${a.date}${a.startTime}`.localeCompare(`${b.date}${b.startTime}`))
+        .map((sess) => sess.id);
+
+      const nextSessions = s.sessions.map((sess) => {
+        if (sess.programmeId !== programmeId) return sess;
+        const lc = deriveSessionLifecycle(sess, s.demoClock);
+        if (lc !== 'Upcoming') return sess;
+
+        let nextIds = sess.athleteIds.filter((aid) => !removedAthletes.has(aid));
+        if (upcomingIdsSorted.includes(sess.id) && addedAthletes.length > 0) {
+          const merged = new Set(nextIds);
+          for (const aid of addedAthletes) merged.add(aid);
+          nextIds = Array.from(merged);
+        }
+
+        const nextAttendance: TrainingSession['attendance'] = {};
+        const nextSnap: TrainingSession['availabilitySnapshot'] = {};
+        for (const aid of nextIds) {
+          const ath = s.athletes.find((a) => a.id === aid);
+          nextAttendance[aid] = sess.attendance[aid] ?? {
+            athleteId: aid,
+            status: 'Not Marked',
+          };
+          nextSnap[aid] = sess.availabilitySnapshot[aid] ?? {
+            status: ath?.availability ?? 'Fit',
+            permitted: ath?.permittedActivities ?? [],
+          };
+        }
+
+        return {
+          ...sess,
+          athleteIds: nextIds,
+          attendance: nextAttendance,
+          availabilitySnapshot: nextSnap,
+          audit: [
+            ...sess.audit,
+            makeAudit(
+              s,
+              'Programme Participant Sync',
+              `${sess.athleteIds.length} athletes`,
+              `${nextIds.length} athletes`,
+              reason
+            ),
+          ],
+        };
+      });
+
+      return {
+        lastUndo: captureSnapshot(s, 'Update programme participants'),
+        programmes: s.programmes.map((p) =>
+          p.id === programmeId
+            ? {
+                ...p,
+                rosterIds,
+                individualAthleteIds,
+                audit: [
+                  ...p.audit,
+                  makeAudit(
+                    s,
+                    'Participants',
+                    `${oldPool.size} athletes`,
+                    `${newPool.size} athletes`,
+                    reason
+                  ),
+                ],
+              }
+            : p
+        ),
+        sessions: nextSessions,
+      };
+    }),
+
+  cancelProgramme: (programmeId, reason) =>
+    set((s) => {
+      const target = s.programmes.find((p) => p.id === programmeId);
+      const actor = s.users.find((u) => u.id === s.activeUserId);
+      if (!target || target.status !== 'Upcoming') return s;
+      if (!canEditProgramme(target, actor, s.activeRole)) return s;
+
+      return {
+        lastUndo: captureSnapshot(s, `Cancel programme ${target.name}`),
+        programmes: s.programmes.map((p) =>
+          p.id === programmeId
+            ? {
+                ...p,
+                status: 'Cancelled',
+                audit: [...p.audit, makeAudit(s, 'Programme Status', 'Upcoming', 'Cancelled', reason)],
+              }
+            : p
+        ),
+        sessions: s.sessions.map((sess) => {
+          if (sess.programmeId !== programmeId) return sess;
+          if (deriveSessionLifecycle(sess, s.demoClock) !== 'Upcoming') return sess;
+          return {
+            ...sess,
+            explicitState: 'Cancelled',
+            audit: [
+              ...sess.audit,
+              makeAudit(s, 'Lifecycle', 'Upcoming', 'Cancelled', `Programme cancelled: ${reason}`),
+            ],
+          };
+        }),
+      };
+    }),
+
+  deleteProgramme: (programmeId, reason) =>
+    set((s) => {
+      const target = s.programmes.find((p) => p.id === programmeId);
+      const actor = s.users.find((u) => u.id === s.activeUserId);
+      if (!target || target.status !== 'Upcoming') return s;
+      if (!canEditProgramme(target, actor, s.activeRole)) return s;
+
+      const auditEntry = makeAudit(
+        s,
+        'Programme Deleted',
+        `${target.name} (${target.sport})`,
+        'Deleted permanently',
+        reason
+      );
+
+      return {
+        lastUndo: captureSnapshot(s, `Delete programme ${target.name}`),
+        programmes: s.programmes.filter((p) => p.id !== programmeId),
+        sessions: s.sessions.filter(
+          (sess) =>
+            !(
+              sess.programmeId === programmeId &&
+              deriveSessionLifecycle(sess, s.demoClock) === 'Upcoming'
+            )
+        ),
+        selectedProgrammeId:
+          s.selectedProgrammeId === programmeId ? null : s.selectedProgrammeId,
+        deletedProgrammeAudits: [auditEntry, ...s.deletedProgrammeAudits],
+      };
+    }),
+
+  scheduleSession: (input) => {
+    const state = get();
+    if (state.activeRole === 'Athlete') return '';
+    if (input.type === 'Psychology' && state.activeRole !== 'Psychologist') return '';
+
+    const prog = state.programmes.find((p) => p.id === input.programmeId);
+    if (!prog) return '';
+
+    const isPriv = isPrivateSessionSpec(input.type, state.activeRole);
+    const eligibleRoles = getEligibleSupervisorRoles(input.type, isPriv);
+    if (eligibleRoles && input.supervisorIds.length > 0 && !eligibleRoles.includes(input.supervisorRole)) {
+      return '';
+    }
+
+    const weeks = input.recurringWeeks && input.recurringWeeks > 1 ? input.recurringWeeks : 1;
+    const isOwnerOrAdmin =
+      state.activeRole === 'Admin' ||
+      (prog.ownerId === state.activeUserId && prog.ownerRole === state.activeRole);
+    const allowNonParticipants = weeks === 1 && isOwnerOrAdmin;
+
+    const roster = state.rosters.find((r) => r.id === input.rosterId);
+    const progAthletePool = getProgrammeAthleteIds(prog, state.rosters);
+    const activeAthleteIdsSet = new Set(
+      state.athletes.filter((a) => a.status !== 'Deactivated').map((a) => a.id)
+    );
+    const athIds =
+      input.athleteIds && input.athleteIds.length > 0
+        ? input.athleteIds.filter(
+            (id) => activeAthleteIdsSet.has(id) && (allowNonParticipants || progAthletePool.includes(id))
+          )
+        : roster
+        ? roster.athleteIds.filter((id) => activeAthleteIdsSet.has(id) && progAthletePool.includes(id))
+        : progAthletePool.filter((id) => activeAthleteIdsSet.has(id));
+
+    const collectLoad = !isLoadCollectionAllowed(input.type)
+      ? false
+      : isLoadCollectionSwitchable(input.type)
+      ? input.collectLoad ?? getDefaultCollectLoad(input.type)
+      : true;
+
+    const canPlanOnThis =
+      collectLoad &&
+      (input.type === 'Recovery' &&
+      (state.activeRole === 'Medic' || state.activeRole === 'Physiotherapist')
+        ? input.supervisorIds.includes(state.activeUserId)
+        : state.activeRole === 'Admin' ||
+          ((state.activeRole === 'Coach' || state.activeRole === 'S&C Coach') &&
+            input.supervisorIds.includes(state.activeUserId)));
+
+    const plannedEffort =
+      canPlanOnThis &&
+      typeof input.plannedEffort === 'number' &&
+      input.plannedEffort >= 1 &&
+      input.plannedEffort <= 10
+        ? Math.round(input.plannedEffort)
+        : undefined;
+
+    const recurrenceGroupId = weeks > 1 ? uid('recgrp') : undefined;
+    const createdIds: string[] = [];
+    const newSessions: TrainingSession[] = [];
+    const newNotifs: AppNotification[] = [];
+
+    for (let w = 0; w < weeks; w++) {
+      const dateStr = addDays(input.date, w * 7);
+      const id = uid('sess');
+      createdIds.push(id);
+      const attendance: TrainingSession['attendance'] = {};
+      const availabilitySnapshot: TrainingSession['availabilitySnapshot'] = {};
+      for (const aid of athIds) {
+        const ath = state.athletes.find((a) => a.id === aid);
+        const eff = computeEffectiveAthleteState(aid, state.cases, ath?.otherAvailability);
+        const startsAtOrBeforeNow = `${dateStr}T${input.startTime}` <= state.demoClock;
+        const autoUnfit = startsAtOrBeforeNow && eff.hasMedicalUnfit && Boolean(eff.primaryCase);
+        attendance[aid] = autoUnfit
+          ? {
+              athleteId: aid,
+              status: 'Unfit',
+              unfitDerived: true,
+              derivedFromCaseId: eff.primaryCase!.id,
+              reason: 'Unfit (derived)',
+            }
+          : { athleteId: aid, status: 'Not Marked' };
+        availabilitySnapshot[aid] = {
+          status: eff.availability,
+          permitted: [...eff.permittedActivities],
+          notAllowed: [...eff.notAllowedActivities],
+          competitionAllowed: eff.competitionAllowed,
+          coachInstruction: eff.coachInstruction,
+        };
+      }
+      newSessions.push({
+        id,
+        title: input.title,
+        type: input.type,
+        programmeId: input.programmeId,
+        rosterId: input.rosterId,
+        rosterNameSnapshot: roster?.name ?? prog.name,
+        athleteIds: athIds,
+        snapshotFrozen: false,
+        availabilitySnapshot,
+        venueId: input.venueId,
+        supervisorId: input.supervisorIds[0] ?? '',
+        supervisorIds: [...input.supervisorIds],
+        supervisorRole: input.supervisorRole,
+        createdById: state.activeUserId,
+        createdByRole: state.activeRole,
+        isPrivate: isPriv,
+        collectLoad,
+        plannedEffort,
+        date: dateStr,
+        startTime: input.startTime,
+        endTime: input.endTime,
+        notes: input.notes ?? '',
+        attendance,
+        isReconstructed: Boolean(input.reconstructedReason),
+        reconstructedReason: input.reconstructedReason,
+        recurrenceGroupId,
+        audit: [
+          makeAudit(
+            state,
+            'Session Scheduled',
+            'None',
+            `${dateStr} ${input.startTime}–${input.endTime}`,
+            input.reconstructedReason
+          ),
+        ],
+      });
+
+      if (isPriv && w === 0) {
+        for (const supId of input.supervisorIds) {
+          if (supId !== state.activeUserId) {
+            newNotifs.push({
+              id: uid('notif'),
+              targetUserId: supId,
+              targetRole: input.supervisorRole,
+              sessionId: id,
+              message: `New private session scheduled (${dateStr} ${input.startTime}).`,
+              createdAt: state.demoClock,
+              read: false,
+            });
+          }
+        }
+        for (const aid of athIds) {
+          const athUser = state.users.find((u) => u.athleteId === aid);
+          if (athUser) {
+            newNotifs.push({
+              id: uid('notif'),
+              targetUserId: athUser.id,
+              targetRole: 'Athlete',
+              sessionId: id,
+              message: `New private session scheduled (${dateStr} ${input.startTime}).`,
+              createdAt: state.demoClock,
+              read: false,
+            });
+          }
+        }
+      }
+    }
+
+    set((s) => ({
+      lastUndo: captureSnapshot(s, `Schedule ${input.title}`),
+      sessions: [...s.sessions, ...newSessions],
+      notifications: newNotifs.length > 0 ? [...newNotifs, ...s.notifications] : s.notifications,
+    }));
+
+    return createdIds[0];
+  },
+
+  editSession: (sessionId, partial, reason) =>
+    set((s) => {
+      const target = s.sessions.find((x) => x.id === sessionId);
+      const actor = s.users.find((u) => u.id === s.activeUserId);
+      const prog = s.programmes.find((p) => p.id === target?.programmeId);
+      if (!target || !canEditOrCancelSession(target, prog, actor, s.activeRole, s.demoClock)) {
+        return s;
+      }
+      // Cannot change a session to or from Psychology
+      if (
+        partial.type &&
+        partial.type !== target.type &&
+        (target.type === 'Psychology' || partial.type === 'Psychology')
+      ) {
+        return s;
+      }
+
+      const nextType = partial.type ?? target.type;
+      const nextIsPriv = nextType === 'Psychology';
+      const nextSupIds = partial.supervisorIds ?? target.supervisorIds;
+      const nextSupRole = partial.supervisorRole ?? target.supervisorRole;
+
+      const nextCollectLoad = !isLoadCollectionAllowed(nextType)
+        ? false
+        : isLoadCollectionSwitchable(nextType)
+        ? partial.collectLoad ?? target.collectLoad ?? getDefaultCollectLoad(nextType)
+        : true;
+
+      let nextPlannedEffort = target.plannedEffort;
+      if (!nextCollectLoad) {
+        nextPlannedEffort = undefined;
+      } else if (partial.plannedEffort !== undefined) {
+        nextPlannedEffort =
+          partial.plannedEffort === null
+            ? undefined
+            : Math.max(1, Math.min(10, Math.round(partial.plannedEffort)));
+      }
+
+      const progAthletePool = prog ? getProgrammeAthleteIds(prog, s.rosters) : target.athleteIds;
+      const isOwnerOrAdmin =
+        s.activeRole === 'Admin' ||
+        Boolean(prog && prog.ownerId === s.activeUserId && prog.ownerRole === s.activeRole);
+      const allowNonParticipants = !target.recurrenceGroupId && isOwnerOrAdmin;
+      const rawAthIds = partial.athleteIds ?? target.athleteIds;
+      const nextAthIds = allowNonParticipants
+        ? rawAthIds
+        : rawAthIds.filter((id) => progAthletePool.includes(id) || target.athleteIds.includes(id));
+
+      const nextAttendance = { ...target.attendance };
+      const nextSnap = { ...target.availabilitySnapshot };
+      for (const aid of nextAthIds) {
+        const ath = s.athletes.find((a) => a.id === aid);
+        if (!nextAttendance[aid]) nextAttendance[aid] = { athleteId: aid, status: 'Not Marked' };
+        if (!nextSnap[aid]) {
+          nextSnap[aid] = {
+            status: ath?.availability ?? 'Fit',
+            permitted: ath?.permittedActivities ?? [],
+          };
+        }
+      }
+
+      return {
+        lastUndo: captureSnapshot(s, `Edit ${target.title}`),
+        sessions: s.sessions.map((sess) =>
+          sess.id === sessionId
+            ? {
+                ...sess,
+                title: partial.title ?? sess.title,
+                type: nextType,
+                isPrivate: nextIsPriv,
+                collectLoad: nextCollectLoad,
+                plannedEffort: nextPlannedEffort,
+                venueId: partial.venueId ?? sess.venueId,
+                supervisorIds: nextSupIds,
+                supervisorId: nextSupIds[0] ?? '',
+                supervisorRole: nextSupRole,
+                athleteIds: nextAthIds,
+                attendance: nextAttendance,
+                availabilitySnapshot: nextSnap,
+                date: partial.date ?? sess.date,
+                startTime: partial.startTime ?? sess.startTime,
+                endTime: partial.endTime ?? sess.endTime,
+                notes: partial.notes ?? sess.notes,
+                audit: [
+                  ...sess.audit,
+                  makeAudit(s, 'Session Edited', sess.title, partial.title ?? 'Updated', reason),
+                ],
+              }
+            : sess
+        ),
+      };
+    }),
+
+  rescheduleSession: (sessionId, newDate, newStartTime, newEndTime, scope, reason) =>
+    set((s) => {
+      const target = s.sessions.find((x) => x.id === sessionId);
+      const actor = s.users.find((u) => u.id === s.activeUserId);
+      const prog = s.programmes.find((p) => p.id === target?.programmeId);
+      if (!target || !canEditOrCancelSession(target, prog, actor, s.activeRole, s.demoClock)) {
+        return s;
+      }
+      const dayDelta = diffDays(target.date, newDate);
+      return {
+        lastUndo: captureSnapshot(s, `Reschedule ${target.title}`),
+        sessions: s.sessions.map((sess) => {
+          const isMatch =
+            sess.id === sessionId ||
+            (scope === 'following' &&
+              target.recurrenceGroupId &&
+              sess.recurrenceGroupId === target.recurrenceGroupId &&
+              sess.date >= target.date &&
+              deriveSessionLifecycle(sess, s.demoClock) === 'Upcoming');
+          if (!isMatch) return sess;
+          const updatedDate = sess.id === sessionId ? newDate : addDays(sess.date, dayDelta);
+          return {
+            ...sess,
+            date: updatedDate,
+            startTime: newStartTime,
+            endTime: newEndTime,
+            audit: [
+              ...sess.audit,
+              makeAudit(
+                s,
+                'Schedule',
+                `${sess.date} ${sess.startTime}–${sess.endTime}`,
+                `${updatedDate} ${newStartTime}–${newEndTime}`,
+                reason
+              ),
+            ],
+          };
+        }),
+      };
+    }),
+
+  assignPrivateSupervisor: (sessionId, supervisorId, supervisorRole, reason) =>
+    set((s) => {
+      const target = s.sessions.find((x) => x.id === sessionId);
+      if (!target || !canAssignPrivateSupervisor(target, s.activeRole)) return s;
+      if (supervisorId === s.activeUserId) return s; // Admin cannot assign themselves
+      if (supervisorRole !== 'Psychologist') return s;
+      const sup = s.users.find((u) => u.id === supervisorId);
+      if (!sup || !sup.roles.includes('Psychologist')) return s;
+
+      // Double-booking check across ALL roles
+      const clash = s.sessions.some(
+        (other) =>
+          other.id !== sessionId &&
+          other.explicitState !== 'Cancelled' &&
+          other.date === target.date &&
+          getSessionSupervisorIds(other).includes(supervisorId) &&
+          sessionsOverlap(target.startTime, target.endTime, other.startTime, other.endTime)
+      );
+      if (clash) return s;
+
+      const existingIds = getSessionSupervisorIds(target);
+      const nextIds = existingIds.includes(supervisorId)
+        ? existingIds
+        : [...existingIds, supervisorId];
+
+      return {
+        lastUndo: captureSnapshot(s, 'Assign Psychologist supervisor'),
+        sessions: s.sessions.map((sess) =>
+          sess.id === sessionId
+            ? {
+                ...sess,
+                supervisorId: sess.supervisorId || supervisorId,
+                supervisorIds: nextIds,
+                supervisorRole: 'Psychologist',
+                audit: [
+                  ...sess.audit,
+                  makeAudit(
+                    s,
+                    'Supervisor Assignment',
+                    existingIds.length === 0 ? 'Unassigned' : `${existingIds.length} assigned`,
+                    'Psychologist assigned',
+                    reason || 'Assigned by Admin'
+                  ),
+                ],
+              }
+            : sess
+        ),
+        notifications: [
+          {
+            id: uid('notif'),
+            targetUserId: supervisorId,
+            targetRole: 'Psychologist',
+            sessionId,
+            message: `You have been assigned to a private session (${target.date} ${target.startTime}).`,
+            createdAt: s.demoClock,
+            read: false,
+          },
+          ...s.notifications,
+        ],
+      };
+    }),
+
+  addSubstituteSupervisor: (sessionId, userId, role, reason) => {
+    const state = get();
+    const target = state.sessions.find((x) => x.id === sessionId);
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    const prog = state.programmes.find((p) => p.id === target?.programmeId);
+    if (!target || !canAddSubstitute(target, prog, actor, state.activeRole, state.demoClock)) {
+      return false;
+    }
+    if (isSessionPrivate(target)) {
+      if (role !== 'Psychologist') return false;
+      if (state.activeRole === 'Admin' && userId === state.activeUserId) return false;
+    }
+    const subUser = state.users.find((u) => u.id === userId);
+    if (!subUser || !subUser.roles.includes(role)) return false;
+    if (getSessionSupervisorIds(target).includes(userId)) return false;
+
+    const clash = state.sessions.some(
+      (other) =>
+        other.id !== sessionId &&
+        other.explicitState !== 'Cancelled' &&
+        other.date === target.date &&
+        getSessionSupervisorIds(other).includes(userId) &&
+        sessionsOverlap(target.startTime, target.endTime, other.startTime, other.endTime)
+    );
+    if (clash) return false;
+
+    const priv = isSessionPrivate(target);
+    set((s) => ({
+      lastUndo: captureSnapshot(s, `Add substitute (${subUser.name})`),
+      sessions: s.sessions.map((sess) =>
+        sess.id === sessionId
+          ? {
+              ...sess,
+              substitutes: [
+                ...(sess.substitutes ?? []),
+                {
+                  userId,
+                  role,
+                  addedById: s.activeUserId,
+                  addedAt: s.demoClock,
+                  reason,
+                },
+              ],
+              audit: [
+                ...sess.audit,
+                makeAudit(
+                  s,
+                  'Substitute Supervisor',
+                  'Primary supervisor(s) kept',
+                  priv ? `Substitute assigned (${role})` : `${subUser.name} (${role})`,
+                  reason
+                ),
+              ],
+            }
+          : sess
+      ),
+      notifications: [
+        {
+          id: uid('notif'),
+          targetUserId: userId,
+          targetRole: role,
+          sessionId,
+          message: priv
+            ? `You have been added as a substitute supervisor on a private session (${target.date} ${target.startTime}).`
+            : `You have been added as a substitute supervisor on "${target.title}" (${target.date} ${target.startTime}).`,
+          createdAt: s.demoClock,
+          read: false,
+        },
+        ...s.notifications,
+      ],
+    }));
+    return true;
+  },
+
+  addAthleteAfterStart: (sessionId, athleteId, reason) => {
+    const state = get();
+    const target = state.sessions.find((x) => x.id === sessionId);
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    if (!target) return false;
+    const lc = deriveSessionLifecycle(target, state.demoClock);
+    if (lc !== 'Ongoing' && lc !== 'Completed') return false;
+
+    const allowed = isSessionPrivate(target)
+      ? canViewSessionDetails(target, actor, state.activeRole) &&
+        isSupervisorInRole(target, state.activeUserId, state.activeRole)
+      : state.activeRole === 'Admin' ||
+        isSupervisorInRole(target, state.activeUserId, state.activeRole);
+    if (!allowed) return false;
+
+    const ath = state.athletes.find((a) => a.id === athleteId && a.status !== 'Deactivated');
+    if (!ath || target.athleteIds.includes(athleteId)) return false;
+
+    set((s) => ({
+      lastUndo: captureSnapshot(s, `Add ${ath.name} after start`),
+      sessions: s.sessions.map((sess) =>
+        sess.id === sessionId
+          ? {
+              ...sess,
+              snapshotFrozen: true,
+              athleteIds: [...sess.athleteIds, athleteId],
+              availabilitySnapshot: {
+                ...sess.availabilitySnapshot,
+                [athleteId]: {
+                  status: ath.availability,
+                  permitted: [...ath.permittedActivities],
+                },
+              },
+              attendance: {
+                ...sess.attendance,
+                [athleteId]: {
+                  athleteId,
+                  status: 'Not Marked',
+                  addedAfterStart: true,
+                  addedAfterStartReason: reason,
+                },
+              },
+              audit: [
+                ...sess.audit,
+                makeAudit(
+                  s,
+                  `Athlete Added After Start (${ath.name})`,
+                  'Not listed',
+                  'Added after start',
+                  reason
+                ),
+              ],
+            }
+          : sess
+      ),
+    }));
+    return true;
+  },
+
+  toggleAthleteAddedInError: (sessionId, athleteId, reason) =>
+    set((s) => {
+      const target = s.sessions.find((x) => x.id === sessionId);
+      const actor = s.users.find((u) => u.id === s.activeUserId);
+      if (!target || !canMarkSessionAttendance(target, actor, s.activeRole, s.demoClock)) {
+        return s;
+      }
+      const cur = target.attendance[athleteId];
+      if (!cur) return s;
+      const nextErr = !cur.addedInError;
+      const ath = s.athletes.find((a) => a.id === athleteId);
+
+      const nextSessions = s.sessions.map((sess) =>
+        sess.id === sessionId
+          ? {
+              ...sess,
+              attendance: {
+                ...sess.attendance,
+                [athleteId]: {
+                  ...cur,
+                  addedInError: nextErr,
+                  addedInErrorReason: nextErr ? reason : undefined,
+                  ...(nextErr
+                    ? {
+                        rpe: undefined,
+                        minutesOverride: undefined,
+                        isGroupEffort: undefined,
+                        late: undefined,
+                        leftEarly: undefined,
+                        presentNote: undefined,
+                      }
+                    : {}),
+                },
+              },
+              audit: [
+                ...sess.audit,
+                makeAudit(
+                  s,
+                  `Attendance Record (${ath?.name ?? athleteId})`,
+                  nextErr ? 'Active' : 'Added in error',
+                  nextErr ? 'Added in error' : 'Restored',
+                  reason
+                ),
+              ],
+            }
+          : sess
+      );
+
+      return {
+        lastUndo: captureSnapshot(s, nextErr ? 'Flag Added in error' : 'Restore athlete record'),
+        sessions: nextSessions,
+      };
+    }),
+
+  updatePresentAttributes: (sessionId, athleteId, attrs) =>
+    set((s) => {
+      const target = s.sessions.find((x) => x.id === sessionId);
+      const actor = s.users.find((u) => u.id === s.activeUserId);
+      if (!target || !canMarkSessionAttendance(target, actor, s.activeRole, s.demoClock)) {
+        return s;
+      }
+      const cur = target.attendance[athleteId];
+      if (!cur || cur.status !== 'Present' || cur.addedInError) return s;
+      const ath = s.athletes.find((a) => a.id === athleteId);
+      const tags = [attrs.late ? 'Late' : null, attrs.leftEarly ? 'Left early' : null].filter(Boolean);
+      return {
+        lastUndo: captureSnapshot(s, 'Update attendance labels'),
+        sessions: s.sessions.map((sess) =>
+          sess.id === sessionId
+            ? {
+                ...sess,
+                attendance: {
+                  ...sess.attendance,
+                  [athleteId]: {
+                    ...cur,
+                    late: attrs.late,
+                    leftEarly: attrs.leftEarly,
+                    presentNote: attrs.presentNote?.trim() || undefined,
+                  },
+                },
+                audit: [
+                  ...sess.audit,
+                  makeAudit(
+                    s,
+                    `Present Labels (${ath?.name ?? athleteId})`,
+                    `${cur.late ? 'Late ' : ''}${cur.leftEarly ? 'Left early' : ''}`.trim() || 'None',
+                    tags.join(', ') || 'None',
+                    attrs.presentNote?.trim() || undefined
+                  ),
+                ],
+              }
+            : sess
+        ),
+      };
+    }),
+
+  toggleSessionCollectLoad: (sessionId, collectLoad) =>
+    set((s) => {
+      const target = s.sessions.find((x) => x.id === sessionId);
+      const actor = s.users.find((u) => u.id === s.activeUserId);
+      const prog = s.programmes.find((p) => p.id === target?.programmeId);
+      if (!target || !isLoadCollectionSwitchable(target.type)) return s;
+      const canToggle =
+        canEditOrCancelSession(target, prog, actor, s.activeRole, s.demoClock) ||
+        canManageSessionLoad(target, actor, s.activeRole) ||
+        (isRehabSession(target) && isSupervisorInRole(target, s.activeUserId, s.activeRole));
+      if (!canToggle) return s;
+
+      return {
+        lastUndo: captureSnapshot(s, collectLoad ? 'Enable Staff-rated load' : 'Disable Staff-rated load'),
+        sessions: s.sessions.map((sess) =>
+          sess.id === sessionId
+            ? {
+                ...sess,
+                collectLoad,
+                plannedEffort: collectLoad ? sess.plannedEffort : undefined,
+                audit: [
+                  ...sess.audit,
+                  makeAudit(
+                    s,
+                    'Staff-rated load collection',
+                    isSessionCollectingLoad(sess) ? 'On' : 'Off',
+                    collectLoad ? 'On' : 'Off'
+                  ),
+                ],
+              }
+            : sess
+        ),
+      };
+    }),
+
+  markAttendance: (sessionId, athleteId, status, reason) =>
+    set((s) => {
+      const target = s.sessions.find((x) => x.id === sessionId);
+      const actor = s.users.find((u) => u.id === s.activeUserId);
+      if (!target || !canMarkSessionAttendance(target, actor, s.activeRole, s.demoClock)) {
+        return s;
+      }
+      const cur = target.attendance[athleteId];
+      if (cur?.addedInError) return s;
+      const oldStatus = cur?.status ?? 'Not Marked';
+      const clearingPresentExtras = status !== 'Present';
+
+      const nextSessions = s.sessions.map((sess) => {
+        if (sess.id !== sessionId) return sess;
+        const ath = s.athletes.find((a) => a.id === athleteId);
+        return {
+          ...sess,
+          snapshotFrozen: true,
+          attendance: {
+            ...sess.attendance,
+            [athleteId]: {
+              ...sess.attendance[athleteId],
+              athleteId,
+              status,
+              reason,
+              markedById: s.activeUserId,
+              markedAt: s.demoClock,
+              ...(clearingPresentExtras
+                ? {
+                    rpe: undefined,
+                    minutesOverride: undefined,
+                    isGroupEffort: undefined,
+                    late: undefined,
+                    leftEarly: undefined,
+                    presentNote: undefined,
+                  }
+                : {}),
+            },
+          },
+          audit: [
+            ...sess.audit,
+            makeAudit(
+              s,
+              `Attendance (${ath?.name ?? athleteId})`,
+              oldStatus,
+              status,
+              reason
+            ),
+          ],
+        };
+      });
+
+      return {
+        lastUndo: captureSnapshot(s, `Attendance -> ${status}`),
+        sessions: nextSessions,
+        notifications: buildAttendanceReminders(nextSessions, s.notifications, s.demoClock, s.users),
+      };
+    }),
+
+  markAllPresent: (sessionId) =>
+    set((s) => {
+      const target = s.sessions.find((x) => x.id === sessionId);
+      const actor = s.users.find((u) => u.id === s.activeUserId);
+      if (!target || !canMarkSessionAttendance(target, actor, s.activeRole, s.demoClock)) {
+        return s;
+      }
+      const nextAtt = { ...target.attendance };
+      let changedCount = 0;
+      for (const athId of target.athleteIds) {
+        if (nextAtt[athId]?.addedInError) continue;
+        const curStatus = nextAtt[athId]?.status ?? 'Not Marked';
+        // Rule: Mark all Present changes ONLY Not Marked rows
+        if (curStatus !== 'Not Marked') continue;
+        changedCount++;
+        const ath = s.athletes.find((a) => a.id === athId);
+        const eff = computeEffectiveAthleteState(athId, s.cases, ath?.otherAvailability);
+        if (eff.hasMedicalUnfit && eff.primaryCase) {
+          nextAtt[athId] = {
+            ...nextAtt[athId],
+            athleteId: athId,
+            status: 'Unfit',
+            unfitDerived: true,
+            derivedFromCaseId: eff.primaryCase.id,
+            reason: 'Unfit (derived)',
+            markedById: s.activeUserId,
+            markedAt: s.demoClock,
+          };
+        } else {
+          nextAtt[athId] = {
+            ...nextAtt[athId],
+            athleteId: athId,
+            status: 'Present',
+            markedById: s.activeUserId,
+            markedAt: s.demoClock,
+          };
+        }
+      }
+      if (changedCount === 0) return s;
+      const nextSessions = s.sessions.map((sess) =>
+        sess.id === sessionId
+          ? {
+              ...sess,
+              snapshotFrozen: true,
+              attendance: nextAtt,
+              audit: [
+                ...sess.audit,
+                makeAudit(
+                  s,
+                  'Bulk Attendance',
+                  `${changedCount} Not Marked`,
+                  'Not Marked rows updated'
+                ),
+              ],
+            }
+          : sess
+      );
+      return {
+        lastUndo: captureSnapshot(s, 'Mark all Present'),
+        sessions: nextSessions,
+        notifications: buildAttendanceReminders(nextSessions, s.notifications, s.demoClock, s.users),
+      };
+    }),
+
+  updateSessionRpe: (sessionId, entries) =>
+    set((s) => {
+      const target = s.sessions.find((x) => x.id === sessionId);
+      const actor = s.users.find((u) => u.id === s.activeUserId);
+      if (!target || !canManageSessionLoad(target, actor, s.activeRole)) return s;
+      if (
+        deriveSessionLifecycle(target, s.demoClock) !== 'Completed' ||
+        target.outcome === 'Not Conducted'
+      ) {
+        return s;
+      }
+
+      const nextAtt = { ...target.attendance };
+      const scheduledMins = formatDurationMins(target.startTime, target.endTime);
+      const newAudits: AuditEntry[] = [];
+
+      for (const item of entries) {
+        const cur = nextAtt[item.athleteId];
+        if (!cur || cur.status !== 'Present' || cur.addedInError) continue;
+
+        const nextRpe =
+          typeof item.rpe === 'number'
+            ? Math.max(1, Math.min(10, Math.round(item.rpe)))
+            : undefined;
+        const clampedMins =
+          nextRpe !== undefined
+            ? Math.max(1, Math.min(scheduledMins, Math.round(item.minutesOverride ?? cur.minutesOverride ?? scheduledMins)))
+            : undefined;
+        const nextGroup = nextRpe !== undefined ? item.isGroupEffort ?? cur.isGroupEffort : undefined;
+
+        const oldRpe = cur.rpe;
+        const oldMins = cur.minutesOverride ?? (oldRpe ? scheduledMins : undefined);
+
+        if (oldRpe !== nextRpe || oldMins !== clampedMins || cur.isGroupEffort !== nextGroup) {
+          const ath = s.athletes.find((a) => a.id === item.athleteId);
+          newAudits.push(
+            makeAudit(
+              s,
+              `Staff-rated load (${ath?.name ?? item.athleteId})`,
+              oldRpe ? `Effort ${oldRpe} × ${oldMins}m (${oldRpe * (oldMins ?? scheduledMins)} AU)` : 'Unrated',
+              nextRpe
+                ? `Effort ${nextRpe} × ${clampedMins}m (${nextRpe * (clampedMins ?? scheduledMins)} AU)${nextGroup ? ' [Group]' : ''}`
+                : 'Cleared'
+            )
+          );
+        }
+
+        nextAtt[item.athleteId] = {
+          ...cur,
+          rpe: nextRpe,
+          minutesOverride: clampedMins,
+          isGroupEffort: nextGroup,
+        };
+      }
+
+      if (newAudits.length === 0) return s;
+
+      const nextSessions = s.sessions.map((sess) =>
+        sess.id === sessionId
+          ? {
+              ...sess,
+              attendance: nextAtt,
+              audit: [...sess.audit, ...newAudits],
+            }
+          : sess
+      );
+
+      return {
+        lastUndo: captureSnapshot(s, 'Update Staff-rated load'),
+        sessions: nextSessions,
+      };
+    }),
+
+  setSessionNotConducted: (sessionId, reason, note) =>
+    set((s) => ({
+      lastUndo: captureSnapshot(s, 'Mark session Not Conducted'),
+      sessions: s.sessions.map((sess) =>
+        sess.id === sessionId
+          ? {
+              ...sess,
+              explicitState: 'Completed',
+              outcome: 'Not Conducted',
+              notConductedReason: reason,
+              notConductedNote: note,
+              audit: [
+                ...sess.audit,
+                makeAudit(
+                  s,
+                  'Session Outcome',
+                  sess.outcome ?? 'Pending',
+                  `Not Conducted (${reason})`,
+                  note
+                ),
+              ],
+            }
+          : sess
+      ),
+    })),
+
+  cancelSession: (sessionId, reason) =>
+    set((s) => {
+      const target = s.sessions.find((x) => x.id === sessionId);
+      const actor = s.users.find((u) => u.id === s.activeUserId);
+      const prog = s.programmes.find((p) => p.id === target?.programmeId);
+      if (!target || !canEditOrCancelSession(target, prog, actor, s.activeRole, s.demoClock)) {
+        return s;
+      }
+      return {
+        lastUndo: captureSnapshot(s, 'Cancel session'),
+        sessions: s.sessions.map((sess) =>
+          sess.id === sessionId
+            ? {
+                ...sess,
+                explicitState: 'Cancelled',
+                audit: [
+                  ...sess.audit,
+                  makeAudit(s, 'Lifecycle', 'Upcoming', 'Cancelled', reason),
+                ],
+              }
+            : sess
+        ),
+      };
+    }),
+
+  deleteSession: (sessionId, reason) =>
+    set((s) => {
+      const target = s.sessions.find((x) => x.id === sessionId);
+      const actor = s.users.find((u) => u.id === s.activeUserId);
+      const prog = s.programmes.find((p) => p.id === target?.programmeId);
+      if (!target || !canEditOrCancelSession(target, prog, actor, s.activeRole, s.demoClock)) {
+        return s;
+      }
+      return {
+        lastUndo: captureSnapshot(s, 'Delete session'),
+        sessions: s.sessions.filter((sess) => sess.id !== sessionId),
+        selectedSessionId: s.selectedSessionId === sessionId ? null : s.selectedSessionId,
+        deletedProgrammeAudits: [
+          makeAudit(
+            s,
+            'Session Deleted',
+            target.isPrivate ? 'Private session' : target.title,
+            'Deleted',
+            reason
+          ),
+          ...s.deletedProgrammeAudits,
+        ],
+      };
+    }),
+
+  stopSessionSeries: (sessionId, reason) =>
+    set((s) => {
+      const target = s.sessions.find((x) => x.id === sessionId);
+      const actor = s.users.find((u) => u.id === s.activeUserId);
+      const prog = s.programmes.find((p) => p.id === target?.programmeId);
+      if (!target || !target.recurrenceGroupId) return s;
+      if (!canEditOrCancelSession(target, prog, actor, s.activeRole, s.demoClock)) return s;
+
+      const groupId = target.recurrenceGroupId;
+      // Stopping a series keeps existing sessions (never deletes past/ongoing/existing up to this session)
+      // and cancels/stops future recurring generation beyond this session while retaining all existing sessions.
+      return {
+        lastUndo: captureSnapshot(s, 'Stop recurring series'),
+        sessions: s.sessions
+          .filter(
+            (sess) =>
+              !(
+                sess.recurrenceGroupId === groupId &&
+                sess.date > target.date &&
+                deriveSessionLifecycle(sess, s.demoClock) === 'Upcoming'
+              )
+          )
+          .map((sess) =>
+            sess.recurrenceGroupId === groupId
+              ? {
+                  ...sess,
+                  recurrenceGroupId: undefined,
+                  audit: [
+                    ...sess.audit,
+                    makeAudit(
+                      s,
+                      'Recurring Series',
+                      'Active series',
+                      'Series stopped (existing session kept)',
+                      reason
+                    ),
+                  ],
+                }
+              : sess
+          ),
+      };
+    }),
+
+  updateSessionNotes: (sessionId, notes) =>
+    set((s) => ({
+      sessions: s.sessions.map((sess) =>
+        sess.id === sessionId
+          ? {
+              ...sess,
+              notes,
+              audit: [
+                ...sess.audit,
+                makeAudit(s, 'Session Notes', 'Previous notes', 'Updated notes'),
+              ],
+            }
+          : sess
+      ),
+    })),
+
+  nudgeSupervisor: (sessionId) =>
+    set((s) => {
+      const sess = s.sessions.find((x) => x.id === sessionId);
+      if (!sess || isSessionPrivate(sess)) return s;
+      const supIds = getSessionSupervisorIds(sess);
+      const targetUserId = supIds[0];
+      if (!targetUserId) return s;
+      const notif: AppNotification = {
+        id: uid('notif'),
+        targetUserId,
+        targetRole: sess.supervisorRole,
+        sessionId: sess.id,
+        message: `Reminder from Admin: Please complete attendance marking for "${sess.title}" (${sess.date}).`,
+        createdAt: s.demoClock,
+        read: false,
+      };
+      return {
+        sessions: s.sessions.map((x) =>
+          x.id === sessionId ? { ...x, nudgeSentAt: s.demoClock } : x
+        ),
+        notifications: [notif, ...s.notifications],
+      };
+    }),
+
+  approveLeaveRecord: (sessionId, athleteId) =>
+    set((s) => {
+      if (s.activeRole !== 'Admin') return s;
+      const sess = s.sessions.find((x) => x.id === sessionId);
+      if (!sess || isSessionPrivate(sess)) return s;
+      const ath = s.athletes.find((a) => a.id === athleteId);
+      return {
+        lastUndo: captureSnapshot(s, 'Approve Leave'),
+        sessions: s.sessions.map((x) =>
+          x.id === sessionId
+            ? {
+                ...x,
+                attendance: {
+                  ...x.attendance,
+                  [athleteId]: {
+                    ...x.attendance[athleteId],
+                    status: 'Approved Leave',
+                    markedById: s.activeUserId,
+                    markedAt: s.demoClock,
+                  },
+                },
+                audit: [
+                  ...x.audit,
+                  makeAudit(
+                    s,
+                    `Leave Approval (${ath?.name ?? athleteId})`,
+                    'Leave',
+                    'Approved Leave',
+                    'Converted by Admin'
+                  ),
+                ],
+              }
+            : x
+        ),
+      };
+    }),
+
+  recordLeaveForAthlete: (athleteId, date, reason) =>
+    set((s) => {
+      if (s.activeRole !== 'Admin' && s.activeRole !== 'Coach') return s;
+      const ath = s.athletes.find((a) => a.id === athleteId);
+      return {
+        lastUndo: captureSnapshot(s, `Record Leave for ${ath?.name ?? 'athlete'}`),
+        sessions: s.sessions.map((sess) => {
+          // Rule: Recording leave NEVER affects or lists private sessions
+          if (isSessionPrivate(sess)) return sess;
+          if (
+            sess.date === date &&
+            sess.athleteIds.includes(athleteId) &&
+            !sess.attendance[athleteId]?.addedInError
+          ) {
+            const prev = sess.attendance[athleteId]?.status ?? 'Not Marked';
+            return {
+              ...sess,
+              attendance: {
+                ...sess.attendance,
+                [athleteId]: {
+                  ...sess.attendance[athleteId],
+                  athleteId,
+                  status: 'Leave',
+                  reason,
+                  markedById: s.activeUserId,
+                  markedAt: s.demoClock,
+                  rpe: undefined,
+                  minutesOverride: undefined,
+                  isGroupEffort: undefined,
+                  late: undefined,
+                  leftEarly: undefined,
+                  presentNote: undefined,
+                },
+              },
+              audit: [
+                ...sess.audit,
+                makeAudit(s, `Attendance (${ath?.name ?? athleteId})`, prev, 'Leave', reason),
+              ],
+            };
+          }
+          return sess;
+        }),
+      };
+    }),
+
+  submitHooperCheck: (input) =>
+    set((s) => {
+      const { date } = parseClock(s.demoClock);
+      const existing = s.hooperEntries.find(
+        (h) => h.athleteId === input.athleteId && h.date === date
+      );
+
+      const newEntry: HooperEntry = {
+        id: existing?.id ?? uid('hooper'),
+        athleteId: input.athleteId,
+        date,
+        timestamp: s.demoClock,
+        sleep: input.sleep,
+        stress: input.stress,
+        fatigue: input.fatigue,
+        soreness: input.soreness,
+        sleepHours: input.sleepHours,
+        painOrIllnessFlag: input.painOrIllnessFlag,
+        caseCheckIn: input.caseCheckIn,
+        audit: [
+          ...(existing?.audit ?? []),
+          makeAudit(
+            s,
+            'Morning Check',
+            existing
+              ? `${existing.sleep + existing.stress + existing.fatigue + existing.soreness}`
+              : 'Not logged',
+            `${input.sleep + input.stress + input.fatigue + input.soreness}`
+          ),
+        ],
+      };
+
+      return {
+        lastUndo: captureSnapshot(s, 'Submit Morning Check'),
+        hooperEntries: existing
+          ? s.hooperEntries.map((h) => (h.id === existing.id ? newEntry : h))
+          : [...s.hooperEntries, newEntry],
+      };
+    }),
+
+  acknowledgeAthleteReadiness: (athleteId, note) =>
+    set((s) => {
+      const { date } = parseClock(s.demoClock);
+      const actor = s.users.find((u) => u.id === s.activeUserId);
+      return {
+        lastUndo: captureSnapshot(s, 'Acknowledge athlete'),
+        acknowledgements: [
+          ...s.acknowledgements,
+          {
+            id: uid('ack'),
+            athleteId,
+            date,
+            coachId: s.activeUserId,
+            coachName: actor?.name ?? 'Coach',
+            note,
+            createdAt: s.demoClock,
+          },
+        ],
+      };
+    }),
+
+  markAthleteAvailabilityStatus: (input) => {
+    const state = get();
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    const ath = state.athletes.find((a) => a.id === input.athleteId);
+    if (!ath) return null;
+
+    const contextSession = input.sourceSessionId
+      ? state.sessions.find((s) => s.id === input.sourceSessionId)
+      : undefined;
+
+    const perm = getReportPermissions(
+      input.athleteId,
+      state.activeUserId,
+      state.activeRole,
+      state.rosters,
+      state.sessions,
+      contextSession
+    );
+    if (!perm.canReport) return null;
+
+    const requestedAvail: AvailabilityStatus = perm.canChooseRestricted
+      ? input.availability
+      : 'Unfit';
+
+    const { date: today, time: nowTime } = parseClock(state.demoClock);
+    const isMedicActor = state.activeRole === 'Medic';
+    const isPhysioActor = state.activeRole === 'Physiotherapist';
+    const isClinicalActor = isMedicActor || isPhysioActor;
+
+    // 1. Handle non-medical 'Other' reason (creates NO medical case)
+    if (input.reasonCategory === 'Other') {
+      const nextAthletes = state.athletes.map((a) => {
+        if (a.id !== input.athleteId) return a;
+        const withOther: Athlete = {
+          ...a,
+          otherAvailability: {
+            reason: input.observation.trim() || 'Non-medical unavailability',
+            occurredAt: input.occurredAt || state.demoClock,
+            reportedAt: state.demoClock,
+            reportedById: state.activeUserId,
+            reportedByName: actor?.name ?? state.activeRole,
+            reportedByRole: state.activeRole,
+            sourceSessionId: input.sourceSessionId,
+          },
+        };
+        return syncAthleteFromCases(withOther, state.cases);
+      });
+
+      const updatedAth = nextAthletes.find((a) => a.id === input.athleteId)!;
+      let nextSessions = state.sessions;
+
+      if (contextSession) {
+        const scheduledMins = formatDurationMins(contextSession.startTime, contextSession.endTime);
+        const startM = timeToMinutes(contextSession.startTime);
+        const endM = timeToMinutes(contextSession.endTime);
+        const stopM = input.timeStopped
+          ? Math.max(startM + 1, Math.min(endM, timeToMinutes(input.timeStopped)))
+          : Math.max(startM + 1, Math.min(endM, timeToMinutes(nowTime)));
+        const leftEarlyMins = Math.max(1, Math.min(scheduledMins, stopM - startM));
+
+        nextSessions = nextSessions.map((sess) => {
+          if (sess.id !== contextSession.id) return sess;
+          const prevRec = sess.attendance[input.athleteId] ?? {
+            athleteId: input.athleteId,
+            status: 'Not Marked' as AttendanceStatus,
+          };
+          return {
+            ...sess,
+            snapshotFrozen: true,
+            availabilitySnapshot: {
+              ...sess.availabilitySnapshot,
+              [input.athleteId]: {
+                status: updatedAth.availability,
+                permitted: [...updatedAth.permittedActivities],
+                notAllowed: [...(updatedAth.notAllowedActivities ?? [])],
+                competitionAllowed: updatedAth.competitionAllowed,
+                coachInstruction: updatedAth.coachInstruction,
+              },
+            },
+            attendance:
+              input.tookPartInSession === true
+                ? {
+                    ...sess.attendance,
+                    [input.athleteId]: {
+                      ...prevRec,
+                      athleteId: input.athleteId,
+                      status: 'Present' as AttendanceStatus,
+                      leftEarly: true,
+                      minutesOverride: leftEarlyMins,
+                      markedById: state.activeUserId,
+                      markedAt: state.demoClock,
+                    },
+                  }
+                : sess.attendance,
+          };
+        });
+      }
+
+      // Update future unstarted session snapshots (do NOT auto-excuse 'Other')
+      nextSessions = updateUpcomingSessionSnapshotsForAthlete(
+        nextSessions,
+        updatedAth,
+        state.cases,
+        state.demoClock,
+        contextSession?.id
+      );
+
+      set((s) => ({
+        lastUndo: captureSnapshot(s, `Mark ${ath.name} Unfit`),
+        athletes: nextAthletes,
+        sessions: nextSessions,
+      }));
+      return 'other-updated';
+    }
+
+    // 2. Handle Injury or Illness -> open existing case or create new MedicalCase
+    const cleanWarnings = input.warningSigns.filter(Boolean);
+    const isUrgent = cleanWarnings.length > 0;
+    const isHeadKnock = cleanWarnings.includes('head knock');
+
+    const reportEntry: CaseReportEntry = {
+      id: uid('rep'),
+      reportedAt: state.demoClock,
+      reportedById: state.activeUserId,
+      reportedByName: actor?.name ?? state.activeRole,
+      reportedByRole: state.activeRole,
+      reasonCategory: input.reasonCategory,
+      occurredAt: input.occurredAt || state.demoClock,
+      observation: input.observation.trim(),
+      warningSigns: cleanWarnings,
+      sourceSessionId: contextSession?.id,
+      sourceSessionIsPrivate: contextSession ? isSessionPrivate(contextSession) : undefined,
+      tookPartInSession: contextSession ? input.tookPartInSession : undefined,
+      timeStopped:
+        contextSession && input.tookPartInSession ? input.timeStopped : undefined,
+    };
+
+    const openCases = state.cases
+      .filter((c) => c.athleteId === input.athleteId && isCaseOpen(c))
+      .sort((a, b) => b.reportedAt.localeCompare(a.reportedAt));
+
+    const appendToExisting =
+      openCases.length > 0 &&
+      (input.existingCaseChoice === 'same' || input.existingCaseChoice === 'not_sure');
+
+    let targetCaseId: string;
+    let nextCases: MedicalCase[];
+
+    if (appendToExisting) {
+      const existing = openCases[0];
+      targetCaseId = existing.id;
+      const existingAvail = existing.caseAvailability ?? 'Unfit';
+      const stricterAvail = moreRestrictiveAvailability(existingAvail, requestedAvail);
+      const nextLimits =
+        stricterAvail === 'Restricted'
+          ? existing.limits ?? input.limits
+          : undefined;
+
+      nextCases = state.cases.map((c) => {
+        if (c.id !== existing.id) return c;
+        return {
+          ...c,
+          priority: isUrgent ? 'Urgent' : c.priority,
+          isHeadKnock: c.isHeadKnock || isHeadKnock,
+          caseAvailability: stricterAvail,
+          limits: nextLimits,
+          nextReviewDate: c.nextReviewDate ?? input.nextReviewDate,
+          estimateStart: c.estimateStart ?? input.estimateStart,
+          estimateEnd: c.estimateEnd ?? input.estimateEnd,
+          warningSigns: Array.from(new Set([...(c.warningSigns ?? []), ...cleanWarnings])),
+          reports: [...(c.reports ?? []), reportEntry],
+          lastClinicalActionAt: isClinicalActor ? state.demoClock : c.lastClinicalActionAt,
+          audit: [
+            ...c.audit,
+            makeAudit(
+              state,
+              'Availability',
+              existingAvail,
+              stricterAvail,
+              'Additional report linked to existing case'
+            ),
+          ],
+        };
+      });
+    } else {
+      targetCaseId = uid('case');
+      const initialLimits =
+        requestedAvail === 'Restricted'
+          ? input.limits ?? {
+              permittedActivities: ['Modified drills'],
+              notAllowedActivities: ['Full contact'],
+              competitionAllowed: false,
+              coachInstruction: 'Follow modified limits',
+            }
+          : undefined;
+
+      const newCase: MedicalCase = {
+        id: targetCaseId,
+        athleteId: input.athleteId,
+        title: `${input.reasonCategory} Report · ${ath.name}`,
+        neutralSummary:
+          requestedAvail === 'Unfit'
+            ? 'Unavailable pending clinical review'
+            : 'Restricted availability with set limits',
+        reasonCategory: input.reasonCategory,
+        priority: isUrgent ? 'Urgent' : 'Routine',
+        status: isClinicalActor ? 'Under assessment' : 'Awaiting review',
+        caseAvailability: requestedAvail,
+        reportedAt: state.demoClock,
+        occurredAt: input.occurredAt || state.demoClock,
+        reportedById: state.activeUserId,
+        reportedByName: actor?.name ?? state.activeRole,
+        reportedByRole: state.activeRole,
+        observation: input.observation.trim(),
+        warningSigns: cleanWarnings,
+        isHeadKnock,
+        canTrainToday: requestedAvail === 'Unfit' ? 'No' : 'With limits',
+        onsetWhen: input.occurredAt || state.demoClock,
+        onsetHow: 'Reported via AMS',
+        symptoms: [],
+        redFlags: cleanWarnings,
+        athleteNote: '',
+        assignedMedicId: isMedicActor ? state.activeUserId : undefined,
+        assignedPhysioId: isPhysioActor ? state.activeUserId : undefined,
+        careTeamPhysioIds: isPhysioActor ? [state.activeUserId] : [],
+        lastClinicalActionAt: state.demoClock,
+        nextReviewDate: input.nextReviewDate,
+        estimateStart: input.estimateStart,
+        estimateEnd: input.estimateEnd,
+        limits: initialLimits,
+        reports: [reportEntry],
+        affectedAttendance: [],
+        medicalHold: false,
+        isRecurrence: false,
+        followUpDate: input.nextReviewDate ?? today,
+        notes: [],
+        measurements: [],
+        tasks: [],
+        files: [],
+        audit: [
+          makeAudit(
+            state,
+            'Availability',
+            ath.availability,
+            requestedAvail,
+            isClinicalActor ? 'Clinical status report' : 'Submitted for review'
+          ),
+        ],
+      };
+      nextCases = [newCase, ...state.cases];
+    }
+
+    const nextAthletes = state.athletes.map((a) =>
+      a.id === input.athleteId ? syncAthleteFromCases(a, nextCases) : a
+    );
+    const updatedAth = nextAthletes.find((a) => a.id === input.athleteId)!;
+    const effAfter = computeEffectiveAthleteState(
+      input.athleteId,
+      nextCases,
+      updatedAth.otherAvailability
+    );
+
+    let nextSessions = state.sessions;
+
+    // Update current session if reported from a session
+    if (contextSession) {
+      const scheduledMins = formatDurationMins(contextSession.startTime, contextSession.endTime);
+      const startM = timeToMinutes(contextSession.startTime);
+      const endM = timeToMinutes(contextSession.endTime);
+      const stopM = input.timeStopped
+        ? Math.max(startM + 1, Math.min(endM, timeToMinutes(input.timeStopped)))
+        : Math.max(startM + 1, Math.min(endM, timeToMinutes(nowTime)));
+      const leftEarlyMins = Math.max(1, Math.min(scheduledMins, stopM - startM));
+
+      const prevRec = contextSession.attendance[input.athleteId] ?? {
+        athleteId: input.athleteId,
+        status: 'Not Marked' as AttendanceStatus,
+      };
+      const tookPart = input.tookPartInSession === true;
+
+      nextSessions = nextSessions.map((sess) => {
+        if (sess.id !== contextSession.id) return sess;
+        return {
+          ...sess,
+          snapshotFrozen: true,
+          availabilitySnapshot: {
+            ...sess.availabilitySnapshot,
+            [input.athleteId]: {
+              status: updatedAth.availability,
+              permitted: [...updatedAth.permittedActivities],
+              notAllowed: [...(updatedAth.notAllowedActivities ?? [])],
+              competitionAllowed: updatedAth.competitionAllowed,
+              coachInstruction: updatedAth.coachInstruction,
+            },
+          },
+          attendance: {
+            ...sess.attendance,
+            [input.athleteId]: tookPart
+              ? {
+                  ...prevRec,
+                  athleteId: input.athleteId,
+                  status: 'Present' as AttendanceStatus,
+                  leftEarly: true,
+                  minutesOverride: leftEarlyMins,
+                  markedById: state.activeUserId,
+                  markedAt: state.demoClock,
+                }
+              : {
+                  ...prevRec,
+                  athleteId: input.athleteId,
+                  status: 'Unfit' as AttendanceStatus,
+                  unfitDerived: true,
+                  derivedFromCaseId: targetCaseId,
+                  reason: 'Unfit (derived)',
+                  markedById: state.activeUserId,
+                  markedAt: state.demoClock,
+                },
+          },
+        };
+      });
+
+      nextCases = nextCases.map((c) =>
+        c.id === targetCaseId
+          ? {
+              ...c,
+              affectedAttendance: [
+                ...(c.affectedAttendance ?? []),
+                {
+                  sessionId: contextSession.id,
+                  athleteId: input.athleteId,
+                  kind: tookPart ? 'LeftEarly' : 'UnfitDerived',
+                  previousStatus: prevRec.status,
+                  previousMinutes: prevRec.minutesOverride,
+                },
+              ],
+            }
+          : c
+      );
+    }
+
+    // Update snapshots for future unstarted sessions (never rewrite past sessions)
+    nextSessions = updateUpcomingSessionSnapshotsForAthlete(
+      nextSessions,
+      updatedAth,
+      nextCases,
+      state.demoClock,
+      contextSession?.id
+    );
+
+    const athUser = state.users.find((u) => u.athleteId === input.athleteId);
+    const addedNotifications: AppNotification[] = [
+      {
+        id: uid('notif'),
+        targetUserId: athUser?.id ?? input.athleteId,
+        message: 'Your training status has been updated.',
+        createdAt: state.demoClock,
+        read: false,
+      },
+    ];
+
+    const needsImmediateMedicAlert =
+      !isMedicActor &&
+      (isUrgent || input.reasonCategory === 'Illness' || isHeadKnock || !isPhysioActor);
+
+    if (needsImmediateMedicAlert) {
+      addedNotifications.push({
+        id: uid('notif'),
+        targetRole: 'Medic',
+        message: isUrgent
+          ? `Urgent availability report for ${ath.name} awaiting review.`
+          : `New availability report for ${ath.name} awaiting review.`,
+        createdAt: state.demoClock,
+        read: false,
+        linkView: 'cases',
+      });
+    }
+
+    if (isUrgent && !isClinicalActor) {
+      addedNotifications.push({
+        id: uid('notif'),
+        targetRole: 'Admin',
+        reminderKey: `case-unclaimed-admin-${targetCaseId}-Urgent`,
+        message: `Urgent unclaimed report for ${ath.name} requires assignment.`,
+        createdAt: state.demoClock,
+        read: false,
+        linkView: 'dashboard',
+      });
+    }
+
+    const nextNotifications = buildCaseInactionNotifications(
+      nextCases,
+      nextAthletes,
+      [...addedNotifications, ...state.notifications],
+      state.demoClock
+    );
+
+    set((s) => ({
+      lastUndo: captureSnapshot(s, `Mark ${ath.name} ${effAfter.availability}`),
+      cases: nextCases,
+      athletes: nextAthletes,
+      sessions: nextSessions,
+      notifications: nextNotifications,
+    }));
+
+    return targetCaseId;
+  },
+
+  clearOtherUnfit: (athleteId, reason) => {
+    const state = get();
+    const ath = state.athletes.find((a) => a.id === athleteId);
+    if (!ath || !ath.otherAvailability) {
+      return { ok: false, error: 'No non-medical unavailability record found.' };
+    }
+    if (!canClearOtherUnfit(ath, state.activeUserId, state.activeRole, state.rosters, state.sessions)) {
+      return { ok: false, error: 'You are not permitted to clear this status.' };
+    }
+    if (!reason.trim()) {
+      return { ok: false, error: 'A reason is required.' };
+    }
+
+    const nextAthletes = state.athletes.map((a) => {
+      if (a.id !== athleteId) return a;
+      const cleared: Athlete = { ...a, otherAvailability: null };
+      return syncAthleteFromCases(cleared, state.cases);
+    });
+    const updatedAth = nextAthletes.find((a) => a.id === athleteId)!;
+    const nextSessions = updateUpcomingSessionSnapshotsForAthlete(
+      state.sessions,
+      updatedAth,
+      state.cases,
+      state.demoClock
+    );
+
+    set((s) => ({
+      lastUndo: captureSnapshot(s, `Clear Other status (${ath.name})`),
+      athletes: nextAthletes,
+      sessions: nextSessions,
+    }));
+
+    return { ok: true };
+  },
+
+  requestMedicalReview: (athleteId, reason) =>
+    set((s) => {
+      const ath = s.athletes.find((a) => a.id === athleteId);
+      const openCase = s.cases.find((c) => c.athleteId === athleteId && isCaseOpen(c));
+      const notif: AppNotification = {
+        id: uid('notif'),
+        targetRole: 'Medic',
+        message: `Coach review requested for ${ath?.name ?? 'athlete'}.`,
+        createdAt: s.demoClock,
+        read: false,
+      };
+      return {
+        lastUndo: captureSnapshot(s, 'Request medical review'),
+        cases: openCase
+          ? s.cases.map((c) =>
+              c.id === openCase.id
+                ? {
+                    ...c,
+                    reviewRequestedByCoach: true,
+                    reviewRequestReason: reason,
+                    audit: [
+                      ...c.audit,
+                      makeAudit(s, 'Review Request', 'None', 'Requested', reason),
+                    ],
+                  }
+                : c
+            )
+          : s.cases,
+        notifications: [notif, ...s.notifications],
+      };
+    }),
+
+  toggleOnDuty: (medicId) =>
+    set((s) => ({
+      users: s.users.map((u) =>
+        u.id === medicId ? { ...u, onDuty: !u.onDuty } : u
+      ),
+    })),
+
+  setPrimaryMedic: (athleteId, medicId) =>
+    set((s) => ({
+      lastUndo: captureSnapshot(s, 'Set primary Medic'),
+      athletes: s.athletes.map((a) =>
+        a.id === athleteId ? { ...a, primaryMedicId: medicId } : a
+      ),
+    })),
+
+  claimCase: (caseId) =>
+    set((s) => {
+      if (s.activeRole !== 'Medic' && s.activeRole !== 'Physiotherapist') return s;
+      const actor = s.users.find((u) => u.id === s.activeUserId);
+      const target = s.cases.find((c) => c.id === caseId);
+      if (!target) return s;
+      const athUser = s.users.find((u) => u.athleteId === target.athleteId);
+      const isMedic = s.activeRole === 'Medic';
+
+      const nextCases = s.cases.map((c) => {
+        if (c.id !== caseId) return c;
+        const nextCarePhysios = !isMedic
+          ? Array.from(new Set([...(c.careTeamPhysioIds ?? []), s.activeUserId]))
+          : c.careTeamPhysioIds;
+        return {
+          ...c,
+          status: c.status === 'Awaiting review' ? ('Under assessment' as const) : c.status,
+          assignedMedicId: isMedic ? s.activeUserId : c.assignedMedicId,
+          assignedPhysioId: !isMedic ? s.activeUserId : c.assignedPhysioId,
+          careTeamPhysioIds: nextCarePhysios,
+          lastClinicalActionAt: s.demoClock,
+          audit: [
+            ...c.audit,
+            makeAudit(
+              s,
+              'Case Claimed',
+              c.status,
+              `Under assessment (${actor?.name ?? s.activeRole})`
+            ),
+          ],
+        };
+      });
+
+      return {
+        lastUndo: captureSnapshot(s, 'Claim case'),
+        cases: nextCases,
+        notifications: [
+          {
+            id: uid('notif'),
+            targetUserId: athUser?.id ?? target.athleteId,
+            message: `${actor?.name ?? 'Care team'} is looking after you.`,
+            createdAt: s.demoClock,
+            read: false,
+            linkView: 'my-status',
+          },
+          ...s.notifications,
+        ],
+      };
+    }),
+
+  assignClinicianToCase: (caseId, clinicianId, clinicianRole, reason) =>
+    set((s) => {
+      if (s.activeRole !== 'Admin') return s;
+      const target = s.cases.find((c) => c.id === caseId);
+      const clinician = s.users.find((u) => u.id === clinicianId);
+      if (!target || !clinician || !clinician.roles.includes(clinicianRole)) return s;
+      const ath = s.athletes.find((a) => a.id === target.athleteId);
+      const athUser = s.users.find((u) => u.athleteId === target.athleteId);
+
+      const nextCases = s.cases.map((c) => {
+        if (c.id !== caseId) return c;
+        const nextPhysios =
+          clinicianRole === 'Physiotherapist'
+            ? Array.from(new Set([...(c.careTeamPhysioIds ?? []), clinicianId]))
+            : c.careTeamPhysioIds;
+        return {
+          ...c,
+          status: c.status === 'Awaiting review' ? ('Under assessment' as const) : c.status,
+          assignedMedicId: clinicianRole === 'Medic' ? clinicianId : c.assignedMedicId,
+          assignedPhysioId:
+            clinicianRole === 'Physiotherapist' ? clinicianId : c.assignedPhysioId,
+          careTeamPhysioIds: nextPhysios,
+          lastClinicalActionAt: s.demoClock,
+          audit: [
+            ...c.audit,
+            makeAudit(
+              s,
+              `Assigned ${clinicianRole}`,
+              'Owner update',
+              clinician.name,
+              reason
+            ),
+          ],
+        };
+      });
+
+      return {
+        lastUndo: captureSnapshot(s, `Assign ${clinicianRole}`),
+        cases: nextCases,
+        notifications: [
+          {
+            id: uid('notif'),
+            targetUserId: clinicianId,
+            targetRole: clinicianRole,
+            message: `Case assigned for ${ath?.name ?? 'athlete'}.`,
+            createdAt: s.demoClock,
+            read: false,
+            linkView: 'cases',
+          },
+          {
+            id: uid('notif'),
+            targetUserId: athUser?.id ?? target.athleteId,
+            message: `${clinician.name} is looking after you.`,
+            createdAt: s.demoClock,
+            read: false,
+            linkView: 'my-status',
+          },
+          ...s.notifications,
+        ],
+      };
+    }),
+
+  advanceCaseStageToTreatment: (caseId) =>
+    set((s) => {
+      const target = s.cases.find((c) => c.id === caseId);
+      if (!target) return s;
+      const isOwner =
+        target.assignedMedicId === s.activeUserId ||
+        target.assignedPhysioId === s.activeUserId;
+      if (s.activeRole !== 'Medic' && !isOwner) return s;
+      if (target.status !== 'Under assessment') return s;
+
+      return {
+        lastUndo: captureSnapshot(s, 'Move stage to Under treatment'),
+        cases: s.cases.map((c) =>
+          c.id === caseId
+            ? {
+                ...c,
+                status: 'Under treatment',
+                lastClinicalActionAt: s.demoClock,
+                audit: [
+                  ...c.audit,
+                  makeAudit(s, 'Case Stage', c.status, 'Under treatment'),
+                ],
+              }
+            : c
+        ),
+      };
+    }),
+
+  manageCareTeamPhysios: (caseId, physioIds) =>
+    set((s) => {
+      const target = s.cases.find((c) => c.id === caseId);
+      if (!target) return s;
+      const isMedic = s.activeRole === 'Medic';
+      if (!isMedic && target.assignedPhysioId !== s.activeUserId) return s;
+      const nextCare = isMedic
+        ? Array.from(new Set(physioIds))
+        : target.assignedPhysioId
+        ? Array.from(new Set([target.assignedPhysioId, ...physioIds]))
+        : Array.from(new Set(physioIds));
+      const nextAssignedPhysio =
+        isMedic && target.assignedPhysioId && !nextCare.includes(target.assignedPhysioId)
+          ? nextCare[0]
+          : target.assignedPhysioId;
+      return {
+        lastUndo: captureSnapshot(s, 'Update care team'),
+        cases: s.cases.map((c) =>
+          c.id === caseId
+            ? {
+                ...c,
+                assignedPhysioId: nextAssignedPhysio,
+                careTeamPhysioIds: nextCare,
+                lastClinicalActionAt: s.demoClock,
+                audit: [
+                  ...c.audit,
+                  makeAudit(s, 'Care Team', 'Updated', `${nextCare.length} physio(s)`),
+                ],
+              }
+            : c
+        ),
+      };
+    }),
+
+  toggleMedicalHold: (caseId, hold, reason) =>
+    set((s) => {
+      if (s.activeRole !== 'Medic') return s;
+      const target = s.cases.find((c) => c.id === caseId);
+      if (!target) return s;
+
+      const nextCases = s.cases.map((c) =>
+        c.id === caseId
+          ? {
+              ...c,
+              medicalHold: hold,
+              caseAvailability: hold ? ('Unfit' as AvailabilityStatus) : c.caseAvailability,
+              lastClinicalActionAt: s.demoClock,
+              audit: [
+                ...c.audit,
+                makeAudit(s, 'Medical Hold', c.medicalHold ? 'On' : 'Off', hold ? 'On' : 'Off', reason),
+              ],
+            }
+          : c
+      );
+
+      const nextAthletes = s.athletes.map((a) =>
+        a.id === target.athleteId ? syncAthleteFromCases(a, nextCases) : a
+      );
+      const updatedAth = nextAthletes.find((a) => a.id === target.athleteId)!;
+      const nextSessions = updateUpcomingSessionSnapshotsForAthlete(
+        s.sessions,
+        updatedAth,
+        nextCases,
+        s.demoClock
+      );
+
+      return {
+        lastUndo: captureSnapshot(s, hold ? 'Enable Medical Hold' : 'Lift Medical Hold'),
+        cases: nextCases,
+        athletes: nextAthletes,
+        sessions: nextSessions,
+      };
+    }),
+
+  updateCaseAvailability: (caseId, availability, options) => {
+    const state = get();
+    const target = state.cases.find((c) => c.id === caseId);
+    if (!target) return { ok: false, error: 'Case not found.' };
+    if (!isInCaseCareTeam(target, state.activeUserId, state.activeRole)) {
+      return { ok: false, error: 'Only the Medic or care team Physio can update availability.' };
+    }
+    const isMedic = state.activeRole === 'Medic';
+    if (availability === 'Fit' && !isMedic) {
+      return { ok: false, error: 'Only a Medic can set Fit on an injury or illness case.' };
+    }
+
+    const nextLimits: CaseLimits | undefined =
+      availability === 'Restricted'
+        ? {
+            permittedActivities: options.permittedActivities ?? [],
+            notAllowedActivities: options.notAllowedActivities ?? [],
+            competitionAllowed: Boolean(options.competitionAllowed),
+            coachInstruction: (options.coachInstruction ?? '').trim(),
+          }
+        : undefined;
+
+    if (availability === 'Restricted') {
+      if (
+        !nextLimits ||
+        nextLimits.permittedActivities.length === 0 ||
+        nextLimits.notAllowedActivities.length === 0 ||
+        !nextLimits.coachInstruction ||
+        !options.nextReviewDate
+      ) {
+        return {
+          ok: false,
+          error:
+            'Restricted requires allowed activities, not-allowed activities, competition decision, coach instruction, and next review date.',
+        };
+      }
+    }
+
+    if (!isMedic) {
+      const check = canPhysioModifyLimits(target, availability, nextLimits);
+      if (!check.allowed) {
+        return { ok: false, error: check.reason };
+      }
+    }
+
+    if (availability === 'Fit' && options.setMonitoringWhenFit && !options.nextReviewDate) {
+      return { ok: false, error: 'Next review date is required for Monitoring.' };
+    }
+
+    const { date: today } = parseClock(state.demoClock);
+    const ath = state.athletes.find((a) => a.id === target.athleteId);
+    const athUser = state.users.find((u) => u.athleteId === target.athleteId);
+
+    const nextStatus =
+      availability === 'Fit'
+        ? options.setMonitoringWhenFit
+          ? ('Monitoring' as const)
+          : ('Closed' as const)
+        : target.status === 'Awaiting review' || target.status === 'Monitoring' || target.status === 'Closed'
+        ? ('Under assessment' as const)
+        : target.status;
+
+    const daysLost =
+      nextStatus === 'Closed' ? Math.max(0, diffDays(target.reportedAt.slice(0, 10), today)) : target.daysLost;
+
+    const nextCases = state.cases.map((c) => {
+      if (c.id !== caseId) return c;
+      return {
+        ...c,
+        status: nextStatus,
+        caseAvailability: availability,
+        limits: availability === 'Restricted' ? nextLimits : undefined,
+        nextReviewDate: options.nextReviewDate ?? (nextStatus === 'Closed' ? undefined : c.nextReviewDate),
+        estimateStart: options.estimateStart !== undefined ? options.estimateStart : c.estimateStart,
+        estimateEnd: options.estimateEnd !== undefined ? options.estimateEnd : c.estimateEnd,
+        medicalHold: availability === 'Fit' ? false : c.medicalHold,
+        closedAt: nextStatus === 'Closed' ? state.demoClock : undefined,
+        daysLost,
+        closureOutcome:
+          nextStatus === 'Closed' ? options.reason || 'Cleared to Fit' : c.closureOutcome,
+        lastClinicalActionAt: state.demoClock,
+        audit: [
+          ...c.audit,
+          makeAudit(
+            state,
+            'Availability',
+            ath?.availability ?? 'Unknown',
+            `${availability} · ${nextStatus}`,
+            options.reason
+          ),
+        ],
+      };
+    });
+
+    const nextAthletes = state.athletes.map((a) => {
+      if (a.id !== target.athleteId) return a;
+      const synced = syncAthleteFromCases(a, nextCases);
+      return {
+        ...synced,
+        returnPeriodStartDate:
+          availability === 'Fit' && isMedic
+            ? a.returnPeriodStartDate ?? today
+            : a.returnPeriodStartDate,
+        returnPeriodDays: availability === 'Fit' && isMedic ? 28 : a.returnPeriodDays,
+      };
+    });
+
+    const updatedAth = nextAthletes.find((a) => a.id === target.athleteId)!;
+    const nextSessions = updateUpcomingSessionSnapshotsForAthlete(
+      state.sessions,
+      updatedAth,
+      nextCases,
+      state.demoClock
+    );
+
+    set((s) => ({
+      lastUndo: captureSnapshot(s, `Set ${ath?.name ?? 'athlete'} ${updatedAth.availability}`),
+      cases: nextCases,
+      athletes: nextAthletes,
+      sessions: nextSessions,
+      notifications: [
+        {
+          id: uid('notif'),
+          targetUserId: athUser?.id ?? target.athleteId,
+          message: `Your training status has been updated (${updatedAth.availability}).`,
+          createdAt: state.demoClock,
+          read: false,
+          linkView: 'my-status',
+        },
+        ...s.notifications,
+      ],
+    }));
+
+    return { ok: true };
+  },
+
+  markCaseReportedInError: (caseId, reason, resetAffectedAttendance) => {
+    const state = get();
+    if (state.activeRole !== 'Medic') {
+      return { ok: false, error: 'Only a Medic can mark a case Reported in error.' };
+    }
+    const target = state.cases.find((c) => c.id === caseId);
+    if (!target) return { ok: false, error: 'Case not found.' };
+    if (!hasCaseOwner(target)) {
+      return { ok: false, error: 'Claim or assign the case before marking it Reported in error.' };
+    }
+    if (!reason.trim()) {
+      return { ok: false, error: 'A reason is required.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+
+    const nextCases = state.cases.map((c) =>
+      c.id === caseId
+        ? {
+            ...c,
+            status: 'Closed' as const,
+            medicalHold: false,
+            reportedInError: true,
+            reportedInErrorReason: reason.trim(),
+            reportedInErrorBy: actor?.name ?? 'Medic',
+            reportedInErrorAt: state.demoClock,
+            closedAt: state.demoClock,
+            lastClinicalActionAt: state.demoClock,
+            audit: [
+              ...c.audit,
+              makeAudit(state, 'Reported in error', c.status, 'Closed (Reported in error)', reason.trim()),
+            ],
+          }
+        : c
+    );
+
+    const nextAthletes = state.athletes.map((a) =>
+      a.id === target.athleteId ? syncAthleteFromCases(a, nextCases) : a
+    );
+    const updatedAth = nextAthletes.find((a) => a.id === target.athleteId)!;
+
+    let nextSessions = state.sessions;
+    if (resetAffectedAttendance) {
+      const affectedPairs = new Set(
+        (target.affectedAttendance ?? []).map((x) => `${x.sessionId}::${x.athleteId}`)
+      );
+      nextSessions = nextSessions.map((sess) => {
+        const curRec = sess.attendance[target.athleteId];
+        const isAffected =
+          affectedPairs.has(`${sess.id}::${target.athleteId}`) ||
+          curRec?.derivedFromCaseId === caseId;
+        if (!isAffected || !curRec) return sess;
+        return {
+          ...sess,
+          attendance: {
+            ...sess.attendance,
+            [target.athleteId]: {
+              athleteId: target.athleteId,
+              status: 'Not Marked',
+            },
+          },
+          audit: [
+            ...sess.audit,
+            makeAudit(
+              state,
+              `Attendance Reset (${updatedAth.name})`,
+              curRec.status,
+              'Not Marked',
+              'Case marked Reported in error'
+            ),
+          ],
+        };
+      });
+    }
+
+    nextSessions = updateUpcomingSessionSnapshotsForAthlete(
+      nextSessions,
+      updatedAth,
+      nextCases,
+      state.demoClock
+    );
+
+    set((s) => ({
+      lastUndo: captureSnapshot(s, 'Mark case Reported in error'),
+      cases: nextCases,
+      athletes: nextAthletes,
+      sessions: nextSessions,
+    }));
+
+    return { ok: true };
+  },
+
+  addClinicalNote: (caseId, noteInput) =>
+    set((s) => {
+      const actor = s.users.find((u) => u.id === s.activeUserId);
+      const note: ClinicalNote = {
+        ...noteInput,
+        id: uid('note'),
+        authorId: s.activeUserId,
+        authorName: actor?.name ?? 'Clinician',
+        authorRole: s.activeRole,
+        createdAt: s.demoClock,
+        signedAt: noteInput.isDraft ? undefined : s.demoClock,
+        addenda: [],
+      };
+      return {
+        lastUndo: captureSnapshot(s, noteInput.isDraft ? 'Save draft note' : 'Sign clinical note'),
+        cases: s.cases.map((c) =>
+          c.id === caseId
+            ? {
+                ...c,
+                lastClinicalActionAt: s.demoClock,
+                notes: [note, ...c.notes],
+                audit: [
+                  ...c.audit,
+                  makeAudit(
+                    s,
+                    'Clinical Note',
+                    'None',
+                    noteInput.isDraft ? 'Draft saved' : 'Signed clinical note'
+                  ),
+                ],
+              }
+            : c
+        ),
+      };
+    }),
+
+  addNoteAddendum: (caseId, noteId, text) =>
+    set((s) => {
+      const actor = s.users.find((u) => u.id === s.activeUserId);
+      return {
+        lastUndo: captureSnapshot(s, 'Add note addendum'),
+        cases: s.cases.map((c) =>
+          c.id === caseId
+            ? {
+                ...c,
+                lastClinicalActionAt: s.demoClock,
+                notes: c.notes.map((n) =>
+                  n.id === noteId
+                    ? {
+                        ...n,
+                        addenda: [
+                          ...n.addenda,
+                          {
+                            id: uid('add'),
+                            authorName: actor?.name ?? 'Clinician',
+                            createdAt: s.demoClock,
+                            text,
+                          },
+                        ],
+                      }
+                    : n
+                ),
+                audit: [
+                  ...c.audit,
+                  makeAudit(s, 'Clinical Note Addendum', 'Signed note', 'Addendum appended', text),
+                ],
+              }
+            : c
+        ),
+      };
+    }),
+
+  markNoteEnteredInError: (caseId, noteId, reason) =>
+    set((s) => ({
+      lastUndo: captureSnapshot(s, 'Mark note entered in error'),
+      cases: s.cases.map((c) =>
+        c.id === caseId
+          ? {
+              ...c,
+              notes: c.notes.map((n) =>
+                n.id === noteId ? { ...n, enteredInError: true, errorReason: reason } : n
+              ),
+              audit: [
+                ...c.audit,
+                makeAudit(s, 'Clinical Note', 'Active', 'Entered in error', reason),
+              ],
+            }
+          : c
+      ),
+    })),
+
+  addMeasurement: (caseId, label, value) =>
+    set((s) => {
+      const actor = s.users.find((u) => u.id === s.activeUserId);
+      const { date } = parseClock(s.demoClock);
+      return {
+        cases: s.cases.map((c) =>
+          c.id === caseId
+            ? {
+                ...c,
+                lastClinicalActionAt: s.demoClock,
+                measurements: [
+                  ...c.measurements,
+                  { id: uid('meas'), date, label, value, recordedBy: actor?.name ?? 'Clinician' },
+                ],
+              }
+            : c
+        ),
+      };
+    }),
+
+  toggleTask: (caseId, taskId) =>
+    set((s) => ({
+      cases: s.cases.map((c) =>
+        c.id === caseId
+          ? {
+              ...c,
+              tasks: c.tasks.map((t) => (t.id === taskId ? { ...t, done: !t.done } : t)),
+            }
+          : c
+      ),
+    })),
+
+  markFileReviewed: (caseId, fileId) =>
+    set((s) => ({
+      cases: s.cases.map((c) =>
+        c.id === caseId
+          ? {
+              ...c,
+              files: c.files.map((f) =>
+                f.id === fileId ? { ...f, status: 'Reviewed' } : f
+              ),
+            }
+          : c
+      ),
+    })),
+
+  releaseToAthlete: (caseId, summary) =>
+    set((s) => {
+      const target = s.cases.find((c) => c.id === caseId);
+      const athUser = s.users.find((u) => u.athleteId === target?.athleteId);
+      return {
+        lastUndo: captureSnapshot(s, 'Release summary to athlete'),
+        cases: s.cases.map((c) =>
+          c.id === caseId
+            ? {
+                ...c,
+                lastClinicalActionAt: s.demoClock,
+                athleteReleaseSummary: summary,
+                releasedToAthleteAt: s.demoClock,
+                audit: [
+                  ...c.audit,
+                  makeAudit(s, 'Athlete Summary', 'Internal', 'Released plain-language summary'),
+                ],
+              }
+            : c
+        ),
+        notifications: [
+          {
+            id: uid('notif'),
+            targetUserId: athUser?.id ?? target?.athleteId,
+            message: 'Your care summary has been updated in My Status.',
+            createdAt: s.demoClock,
+            read: false,
+          },
+          ...s.notifications,
+        ],
+      };
+    }),
+
+  closeCase: (caseId, outcome, startReturnPeriod) =>
+    set((s) => {
+      if (s.activeRole !== 'Medic') return s;
+      const target = s.cases.find((c) => c.id === caseId);
+      if (!target) return s;
+      const { date: today } = parseClock(s.demoClock);
+      const daysLost = Math.max(0, diffDays(target.reportedAt.slice(0, 10), today));
+      const nextCases = s.cases.map((c) =>
+        c.id === caseId
+          ? {
+              ...c,
+              status: 'Closed' as const,
+              caseAvailability: 'Fit' as AvailabilityStatus,
+              medicalHold: false,
+              closedAt: s.demoClock,
+              daysLost,
+              closureOutcome: outcome,
+              lastClinicalActionAt: s.demoClock,
+              audit: [
+                ...c.audit,
+                makeAudit(s, 'Case Closed', c.status, `Closed (${daysLost} days lost)`, outcome),
+              ],
+            }
+          : c
+      );
+      const nextAthletes = s.athletes.map((a) => {
+        if (a.id !== target.athleteId) return a;
+        const synced = syncAthleteFromCases(a, nextCases);
+        return {
+          ...synced,
+          returnPeriodStartDate: startReturnPeriod ? today : a.returnPeriodStartDate,
+          returnPeriodDays: startReturnPeriod ? 28 : a.returnPeriodDays,
+        };
+      });
+      const updatedAth = nextAthletes.find((a) => a.id === target.athleteId)!;
+      const nextSessions = updateUpcomingSessionSnapshotsForAthlete(
+        s.sessions,
+        updatedAth,
+        nextCases,
+        s.demoClock
+      );
+      return {
+        lastUndo: captureSnapshot(s, 'Close case'),
+        cases: nextCases,
+        athletes: nextAthletes,
+        sessions: nextSessions,
+      };
+    }),
+
+  reopenCase: (caseId, reason) =>
+    set((s) => {
+      const target = s.cases.find((c) => c.id === caseId);
+      if (!target) return s;
+      const nextCases = s.cases.map((c) =>
+        c.id === caseId
+          ? {
+              ...c,
+              status: 'Under assessment' as const,
+              caseAvailability: 'Unfit' as AvailabilityStatus,
+              closedAt: undefined,
+              reportedInError: false,
+              lastClinicalActionAt: s.demoClock,
+              audit: [
+                ...c.audit,
+                makeAudit(s, 'Case Status', 'Closed', 'Under assessment', reason),
+              ],
+            }
+          : c
+      );
+      const nextAthletes = s.athletes.map((a) =>
+        a.id === target.athleteId ? syncAthleteFromCases(a, nextCases) : a
+      );
+      const updatedAth = nextAthletes.find((a) => a.id === target.athleteId)!;
+      const nextSessions = updateUpcomingSessionSnapshotsForAthlete(
+        s.sessions,
+        updatedAth,
+        nextCases,
+        s.demoClock
+      );
+      return {
+        lastUndo: captureSnapshot(s, 'Reopen case'),
+        cases: nextCases,
+        athletes: nextAthletes,
+        sessions: nextSessions,
+      };
+    }),
+
+  saveCaseFileDraft: (caseId, draft) => {
+    const state = get();
+    const target = state.cases.find((c) => c.id === caseId);
+    if (!target) return { ok: false, error: 'Case not found.' };
+    if (!canCreateOrEditCaseFile(target, state.activeUserId, state.activeRole)) {
+      return { ok: false, error: 'Claim or join the care team before saving a case file draft.' };
+    }
+    const existingAssessments = target.caseFile?.assessments ?? [];
+    const nextFile: CaseFileRecord = {
+      status: target.caseFile?.status === 'Created' ? 'Created' : 'Draft',
+      draftStep: draft.draftStep ?? target.caseFile?.draftStep ?? 1,
+      problemType: draft.problemType,
+      problemTypeChangedReason: draft.problemTypeChangedReason,
+      injuries: draft.injuries,
+      illness: draft.illness,
+      clinicalSeverityNote: draft.clinicalSeverityNote ?? target.caseFile?.clinicalSeverityNote,
+      assessments: existingAssessments,
+      createdAt: target.caseFile?.createdAt,
+      createdById: target.caseFile?.createdById,
+      createdByName: target.caseFile?.createdByName,
+      updatedAt: state.demoClock,
+    };
+
+    set((s) => ({
+      cases: s.cases.map((c) =>
+        c.id === caseId
+          ? {
+              ...c,
+              lastClinicalActionAt: state.demoClock,
+              caseFile: nextFile,
+            }
+          : c
+      ),
+    }));
+    return { ok: true };
+  },
+
+  createCaseFile: (caseId, input) => {
+    const state = get();
+    const target = state.cases.find((c) => c.id === caseId);
+    if (!target) return { ok: false, error: 'Case not found.' };
+    if (!canCreateOrEditCaseFile(target, state.activeUserId, state.activeRole)) {
+      return { ok: false, error: 'Only the Medic or care-team Physio on a claimed case can create its case file.' };
+    }
+
+    if (
+      input.problemType !== target.reasonCategory &&
+      !input.problemTypeChangedReason?.trim()
+    ) {
+      return { ok: false, error: 'Please provide a reason for changing the problem type.' };
+    }
+
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+
+    if (input.problemType === 'Injury') {
+      const activeInjs = input.injuries.filter((i) => !i.removed);
+      if (activeInjs.length === 0) {
+        return { ok: false, error: 'At least one injury is required.' };
+      }
+      for (const inj of activeInjs) {
+        if (!inj.bodyArea || !inj.side || !inj.injuryType || !inj.onsetDate || !inj.mainComplaint.trim() || !inj.history) {
+          return { ok: false, error: 'Complete body area, side, injury type, onset date, main complaint, and history for each injury.' };
+        }
+      }
+      const primaryIdx = activeInjs.findIndex((i) => i.isPrimary);
+      const normalizedActive: CaseInjuryItem[] = activeInjs.map((inj, idx) => ({
+        ...inj,
+        number: idx + 1,
+        isPrimary: primaryIdx >= 0 ? idx === primaryIdx : idx === 0,
+        painNow: inj.painNow !== undefined ? inj.painNow : 'Not assessed',
+      }));
+      const removedInjs = input.injuries.filter((i) => i.removed);
+      const allInjs = [...normalizedActive, ...removedInjs];
+      const primary = normalizedActive.find((i) => i.isPrimary) ?? normalizedActive[0];
+      const isRecurrence =
+        primary.history === 'Repeat after full recovery' ||
+        primary.history === 'Flare-up before full recovery';
+
+      const prevStatus = target.caseFile?.status ?? 'Not started';
+      const nextFile: CaseFileRecord = {
+        status: 'Created',
+        problemType: 'Injury',
+        problemTypeChangedReason: input.problemTypeChangedReason?.trim(),
+        injuries: allInjs,
+        illness: undefined,
+        clinicalSeverityNote: input.clinicalSeverityNote?.trim(),
+        assessments: target.caseFile?.assessments ?? [],
+        createdAt: target.caseFile?.createdAt ?? state.demoClock,
+        createdById: target.caseFile?.createdById ?? state.activeUserId,
+        createdByName: target.caseFile?.createdByName ?? actor?.name ?? state.activeRole,
+        updatedAt: state.demoClock,
+      };
+
+      const sidePrefix = primary.side === 'Midline' ? '' : `${primary.side} `;
+      const nextTitle = `${sidePrefix}${primary.bodyArea} · ${primary.injuryType}`;
+
+      set((s) => ({
+        lastUndo: captureSnapshot(s, 'Create case file'),
+        cases: s.cases.map((c) =>
+          c.id === caseId
+            ? {
+                ...c,
+                reasonCategory: 'Injury',
+                bodyArea: mapFineBodyAreaToLegacy(primary.bodyArea),
+                side:
+                  primary.side === 'Midline'
+                    ? 'Central'
+                    : primary.side === 'Both'
+                    ? 'N/A'
+                    : primary.side,
+                title: nextTitle,
+                occurredAt: primary.onsetTime
+                  ? `${primary.onsetDate}T${primary.onsetTime}`
+                  : `${primary.onsetDate}T${c.occurredAt.slice(11, 16) || '08:00'}`,
+                isRecurrence: c.isRecurrence || isRecurrence,
+                recurrenceOfCaseId: primary.relatedCaseId ?? c.recurrenceOfCaseId,
+                lastClinicalActionAt: state.demoClock,
+                caseFile: nextFile,
+                audit: [
+                  ...c.audit,
+                  makeAudit(
+                    s,
+                    'Case File',
+                    prevStatus,
+                    `Created (Injury · ${normalizedActive.length} item${normalizedActive.length > 1 ? 's' : ''})`,
+                    input.problemTypeChangedReason?.trim()
+                  ),
+                ],
+              }
+            : c
+        ),
+      }));
+      return { ok: true };
+    }
+
+    // Illness case file (NO body map or injury fields)
+    const ill = input.illness;
+    if (!ill || !ill.bodySystem || !ill.onsetDate || !ill.mainComplaint.trim() || !ill.history) {
+      return { ok: false, error: 'Complete body system, onset date, main complaint, and history for the illness file.' };
+    }
+    const isRecurrence =
+      ill.history === 'Repeat after full recovery' ||
+      ill.history === 'Flare-up before full recovery';
+    const prevStatus = target.caseFile?.status ?? 'Not started';
+    const nextFile: CaseFileRecord = {
+      status: 'Created',
+      problemType: 'Illness',
+      problemTypeChangedReason: input.problemTypeChangedReason?.trim(),
+      injuries: [],
+      illness: {
+        ...ill,
+        mainComplaint: ill.mainComplaint.trim(),
+        likelyCause: ill.likelyCause || 'Not yet known',
+        painNow: ill.painNow !== undefined ? ill.painNow : 'Not assessed',
+      },
+      clinicalSeverityNote: input.clinicalSeverityNote?.trim(),
+      assessments: target.caseFile?.assessments ?? [],
+      createdAt: target.caseFile?.createdAt ?? state.demoClock,
+      createdById: target.caseFile?.createdById ?? state.activeUserId,
+      createdByName: target.caseFile?.createdByName ?? actor?.name ?? state.activeRole,
+      updatedAt: state.demoClock,
+    };
+
+    set((s) => ({
+      lastUndo: captureSnapshot(s, 'Create illness case file'),
+      cases: s.cases.map((c) =>
+        c.id === caseId
+          ? {
+              ...c,
+              reasonCategory: 'Illness',
+              bodyArea: 'Illness / Systemic',
+              side: 'N/A',
+              title: `${ill.bodySystem} Illness`,
+              occurredAt: ill.onsetTime
+                ? `${ill.onsetDate}T${ill.onsetTime}`
+                : `${ill.onsetDate}T${c.occurredAt.slice(11, 16) || '08:00'}`,
+              isRecurrence: c.isRecurrence || isRecurrence,
+              recurrenceOfCaseId: ill.relatedCaseId ?? c.recurrenceOfCaseId,
+              lastClinicalActionAt: state.demoClock,
+              caseFile: nextFile,
+              audit: [
+                ...c.audit,
+                makeAudit(
+                  s,
+                  'Case File',
+                  prevStatus,
+                  `Created (Illness · ${ill.bodySystem})`,
+                  input.problemTypeChangedReason?.trim()
+                ),
+              ],
+            }
+          : c
+      ),
+    }));
+    return { ok: true };
+  },
+
+  addInjuryToCaseFile: (caseId, injury) => {
+    const state = get();
+    const target = state.cases.find((c) => c.id === caseId);
+    if (!target || !target.caseFile || target.caseFile.problemType !== 'Injury') {
+      return { ok: false, error: 'An injury case file is required first.' };
+    }
+    if (!canCreateOrEditCaseFile(target, state.activeUserId, state.activeRole)) {
+      return { ok: false, error: 'You are not in this case care team.' };
+    }
+    if (!injury.mainComplaint.trim() || !injury.onsetDate) {
+      return { ok: false, error: 'Onset date and main complaint are required.' };
+    }
+    if (injury.markAsPrimary && !injury.primaryChangeReason?.trim()) {
+      return { ok: false, error: 'Please provide a reason to switch the Primary injury.' };
+    }
+
+    const active = target.caseFile.injuries.filter((i) => !i.removed);
+    const nextNum = Math.max(0, ...target.caseFile.injuries.map((i) => i.number)) + 1;
+    const newId = uid('inj');
+    const newItem: CaseInjuryItem = {
+      id: newId,
+      number: nextNum,
+      isPrimary: Boolean(injury.markAsPrimary) || active.length === 0,
+      bodyArea: injury.bodyArea,
+      side: injury.side,
+      pin: injury.pin,
+      exactLocationNote: injury.exactLocationNote?.trim(),
+      injuryType: injury.injuryType,
+      onsetDate: injury.onsetDate,
+      onsetTime: injury.onsetTime,
+      mainComplaint: injury.mainComplaint.trim(),
+      painNow: injury.painNow !== undefined ? injury.painNow : 'Not assessed',
+      history: injury.history,
+      relatedCaseId: injury.relatedCaseId,
+      findings: injury.findings?.trim(),
+    };
+
+    const nextInjuries = [
+      ...target.caseFile.injuries.map((i) =>
+        injury.markAsPrimary ? { ...i, isPrimary: false } : i
+      ),
+      newItem,
+    ];
+
+    set((s) => ({
+      lastUndo: captureSnapshot(s, 'Add injury to case file'),
+      cases: s.cases.map((c) =>
+        c.id === caseId && c.caseFile
+          ? {
+              ...c,
+              bodyArea: newItem.isPrimary ? mapFineBodyAreaToLegacy(newItem.bodyArea) : c.bodyArea,
+              side: newItem.isPrimary
+                ? newItem.side === 'Midline'
+                  ? 'Central'
+                  : newItem.side === 'Both'
+                  ? 'N/A'
+                  : newItem.side
+                : c.side,
+              lastClinicalActionAt: state.demoClock,
+              caseFile: {
+                ...c.caseFile,
+                injuries: nextInjuries,
+                updatedAt: state.demoClock,
+              },
+              audit: [
+                ...c.audit,
+                makeAudit(
+                  s,
+                  'Case File Injury',
+                  `${active.length} active`,
+                  `Added #${nextNum} ${newItem.side} ${newItem.bodyArea}`,
+                  injury.primaryChangeReason?.trim()
+                ),
+              ],
+            }
+          : c
+      ),
+    }));
+    return { ok: true, injuryId: newId };
+  },
+
+  updateCaseInjury: (caseId, injuryId, partial) => {
+    const state = get();
+    const target = state.cases.find((c) => c.id === caseId);
+    if (!target?.caseFile) return { ok: false, error: 'Case file not found.' };
+    if (!canCreateOrEditCaseFile(target, state.activeUserId, state.activeRole)) {
+      return { ok: false, error: 'Not authorized.' };
+    }
+    const nextInjuries = target.caseFile.injuries.map((inj) =>
+      inj.id === injuryId ? { ...inj, ...partial } : inj
+    );
+    const primary = nextInjuries.find((i) => !i.removed && i.isPrimary) ?? nextInjuries.find((i) => !i.removed);
+
+    set((s) => ({
+      cases: s.cases.map((c) =>
+        c.id === caseId && c.caseFile
+          ? {
+              ...c,
+              bodyArea: primary ? mapFineBodyAreaToLegacy(primary.bodyArea) : c.bodyArea,
+              lastClinicalActionAt: state.demoClock,
+              caseFile: {
+                ...c.caseFile,
+                injuries: nextInjuries,
+                updatedAt: state.demoClock,
+              },
+            }
+          : c
+      ),
+    }));
+    return { ok: true };
+  },
+
+  setPrimaryCaseInjury: (caseId, injuryId, reason) => {
+    const state = get();
+    const target = state.cases.find((c) => c.id === caseId);
+    if (!target?.caseFile) return { ok: false, error: 'Case file not found.' };
+    if (!canCreateOrEditCaseFile(target, state.activeUserId, state.activeRole)) {
+      return { ok: false, error: 'Not authorized.' };
+    }
+    if (!reason.trim()) return { ok: false, error: 'Reason is required to change Primary injury.' };
+    const nextTarget = target.caseFile.injuries.find((i) => i.id === injuryId && !i.removed);
+    if (!nextTarget) return { ok: false, error: 'Injury not found.' };
+    const prevPrimary = getPrimaryInjury(target);
+
+    const nextInjuries = target.caseFile.injuries.map((inj) => ({
+      ...inj,
+      isPrimary: inj.id === injuryId && !inj.removed,
+    }));
+
+    set((s) => ({
+      lastUndo: captureSnapshot(s, 'Change Primary injury'),
+      cases: s.cases.map((c) =>
+        c.id === caseId && c.caseFile
+          ? {
+              ...c,
+              bodyArea: mapFineBodyAreaToLegacy(nextTarget.bodyArea),
+              side:
+                nextTarget.side === 'Midline'
+                  ? 'Central'
+                  : nextTarget.side === 'Both'
+                  ? 'N/A'
+                  : nextTarget.side,
+              diagnosis: nextTarget.confirmedDiagnosis?.diagnosis ?? c.diagnosis,
+              lastClinicalActionAt: state.demoClock,
+              caseFile: {
+                ...c.caseFile,
+                injuries: nextInjuries,
+                updatedAt: state.demoClock,
+              },
+              audit: [
+                ...c.audit,
+                makeAudit(
+                  s,
+                  'Primary Injury',
+                  prevPrimary ? `#${prevPrimary.number} ${prevPrimary.bodyArea}` : 'None',
+                  `#${nextTarget.number} ${nextTarget.bodyArea}`,
+                  reason.trim()
+                ),
+              ],
+            }
+          : c
+      ),
+    }));
+    return { ok: true };
+  },
+
+  removeCaseInjury: (caseId, injuryId, reason) => {
+    const state = get();
+    const target = state.cases.find((c) => c.id === caseId);
+    if (!target?.caseFile) return { ok: false, error: 'Case file not found.' };
+    if (!canCreateOrEditCaseFile(target, state.activeUserId, state.activeRole)) {
+      return { ok: false, error: 'Not authorized.' };
+    }
+    if (!reason.trim()) return { ok: false, error: 'Reason is required to remove an injury.' };
+    const active = target.caseFile.injuries.filter((i) => !i.removed);
+    if (active.length <= 1) {
+      return { ok: false, error: 'At least one active injury must remain in the case file.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    const removing = active.find((i) => i.id === injuryId);
+    if (!removing) return { ok: false, error: 'Injury not found.' };
+
+    const remaining = active.filter((i) => i.id !== injuryId);
+    const nextPrimaryId = removing.isPrimary ? remaining[0].id : undefined;
+    const nextInjuries = target.caseFile.injuries.map((inj) => {
+      if (inj.id === injuryId) {
+        return {
+          ...inj,
+          isPrimary: false,
+          removed: true,
+          removedReason: reason.trim(),
+          removedBy: actor?.name ?? state.activeRole,
+          removedAt: state.demoClock,
+        };
+      }
+      if (nextPrimaryId && inj.id === nextPrimaryId) {
+        return { ...inj, isPrimary: true };
+      }
+      return inj;
+    });
+    const newPrimary = nextInjuries.find((i) => !i.removed && i.isPrimary) ?? remaining[0];
+
+    set((s) => ({
+      lastUndo: captureSnapshot(s, 'Remove injury from case file'),
+      cases: s.cases.map((c) =>
+        c.id === caseId && c.caseFile
+          ? {
+              ...c,
+              bodyArea: mapFineBodyAreaToLegacy(newPrimary.bodyArea),
+              lastClinicalActionAt: state.demoClock,
+              caseFile: {
+                ...c.caseFile,
+                injuries: nextInjuries,
+                updatedAt: state.demoClock,
+              },
+              audit: [
+                ...c.audit,
+                makeAudit(
+                  s,
+                  'Case File Injury',
+                  `#${removing.number} ${removing.bodyArea}`,
+                  'Removed',
+                  reason.trim()
+                ),
+              ],
+            }
+          : c
+      ),
+    }));
+    return { ok: true };
+  },
+
+  updateCaseFileIllness: (caseId, partial) => {
+    const state = get();
+    const target = state.cases.find((c) => c.id === caseId);
+    if (!target?.caseFile?.illness) return { ok: false, error: 'Illness record not found.' };
+    if (!canCreateOrEditCaseFile(target, state.activeUserId, state.activeRole)) {
+      return { ok: false, error: 'Not authorized.' };
+    }
+    const nextIllness: CaseIllnessRecord = { ...target.caseFile.illness, ...partial };
+    set((s) => ({
+      cases: s.cases.map((c) =>
+        c.id === caseId && c.caseFile
+          ? {
+              ...c,
+              title: `${nextIllness.bodySystem} Illness`,
+              lastClinicalActionAt: state.demoClock,
+              caseFile: {
+                ...c.caseFile,
+                illness: nextIllness,
+                updatedAt: state.demoClock,
+              },
+              audit: [
+                ...c.audit,
+                makeAudit(s, 'Illness Details', 'Updated', nextIllness.bodySystem),
+              ],
+            }
+          : c
+      ),
+    }));
+    return { ok: true };
+  },
+
+  updateClinicalSeverityNote: (caseId, note) => {
+    const state = get();
+    const target = state.cases.find((c) => c.id === caseId);
+    if (!target?.caseFile) return { ok: false, error: 'Case file not found.' };
+    if (!canCreateOrEditCaseFile(target, state.activeUserId, state.activeRole)) {
+      return { ok: false, error: 'Not authorized.' };
+    }
+    set((s) => ({
+      cases: s.cases.map((c) =>
+        c.id === caseId && c.caseFile
+          ? {
+              ...c,
+              lastClinicalActionAt: state.demoClock,
+              caseFile: {
+                ...c.caseFile,
+                clinicalSeverityNote: note.trim(),
+                updatedAt: state.demoClock,
+              },
+            }
+          : c
+      ),
+    }));
+    return { ok: true };
+  },
+
+  saveWorkingImpression: (caseId, targetType, targetInjuryId, text) => {
+    const state = get();
+    const target = state.cases.find((c) => c.id === caseId);
+    if (!target?.caseFile) return { ok: false, error: 'Create the case file first.' };
+    if (!canCreateOrEditCaseFile(target, state.activeUserId, state.activeRole)) {
+      return { ok: false, error: 'Only the Medic or care-team Physio can record a working impression.' };
+    }
+    if (!text.trim()) return { ok: false, error: 'Working impression cannot be empty.' };
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    const rec = {
+      text: text.trim(),
+      authorId: state.activeUserId,
+      authorName: actor?.name ?? state.activeRole,
+      authorRole: state.activeRole,
+      updatedAt: state.demoClock,
+    };
+
+    if (targetType === 'Injury') {
+      const inj = target.caseFile.injuries.find((i) => i.id === targetInjuryId && !i.removed);
+      if (!inj) return { ok: false, error: 'Target injury not found.' };
+      const oldVal = inj.workingImpression?.text ?? 'None';
+      set((s) => ({
+        lastUndo: captureSnapshot(s, 'Save working impression'),
+        cases: s.cases.map((c) =>
+          c.id === caseId && c.caseFile
+            ? {
+                ...c,
+                lastClinicalActionAt: state.demoClock,
+                caseFile: {
+                  ...c.caseFile,
+                  updatedAt: state.demoClock,
+                  injuries: c.caseFile.injuries.map((i) =>
+                    i.id === targetInjuryId ? { ...i, workingImpression: rec } : i
+                  ),
+                },
+                audit: [
+                  ...c.audit,
+                  makeAudit(
+                    s,
+                    `Working Impression (#${inj.number})`,
+                    oldVal,
+                    rec.text
+                  ),
+                ],
+              }
+            : c
+        ),
+      }));
+      return { ok: true };
+    }
+
+    if (!target.caseFile.illness) return { ok: false, error: 'Illness record not found.' };
+    const oldVal = target.caseFile.illness.workingImpression?.text ?? 'None';
+    set((s) => ({
+      lastUndo: captureSnapshot(s, 'Save working impression'),
+      cases: s.cases.map((c) =>
+        c.id === caseId && c.caseFile?.illness
+          ? {
+              ...c,
+              lastClinicalActionAt: state.demoClock,
+              caseFile: {
+                ...c.caseFile,
+                updatedAt: state.demoClock,
+                illness: { ...c.caseFile.illness, workingImpression: rec },
+              },
+              audit: [
+                ...c.audit,
+                makeAudit(s, 'Working Impression (Illness)', oldVal, rec.text),
+              ],
+            }
+          : c
+      ),
+    }));
+    return { ok: true };
+  },
+
+  recordConfirmedDiagnosis: (caseId, targetType, targetInjuryId, diagnosis, code, reason) => {
+    const state = get();
+    if (state.activeRole !== 'Medic') {
+      return { ok: false, error: 'Only a Medic can record or update a confirmed diagnosis.' };
+    }
+    const target = state.cases.find((c) => c.id === caseId);
+    if (!target?.caseFile) return { ok: false, error: 'Create the case file first.' };
+    if (!diagnosis.trim()) return { ok: false, error: 'Diagnosis text is required.' };
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+
+    if (targetType === 'Injury') {
+      const inj = target.caseFile.injuries.find((i) => i.id === targetInjuryId && !i.removed);
+      if (!inj) return { ok: false, error: 'Target injury not found.' };
+      if (inj.confirmedDiagnosis && !reason?.trim()) {
+        return { ok: false, error: 'A reason is required when updating an existing confirmed diagnosis.' };
+      }
+      const nextDiag: ConfirmedDiagnosisRecord = {
+        id: uid('diag'),
+        diagnosis: diagnosis.trim(),
+        code: code?.trim() ? code.trim() : undefined,
+        authorId: state.activeUserId,
+        authorName: actor?.name ?? 'Medic',
+        authorRole: state.activeRole,
+        recordedAt: state.demoClock,
+        reason: reason?.trim() || undefined,
+      };
+      const prevHist = inj.confirmedDiagnosis
+        ? [inj.confirmedDiagnosis, ...(inj.confirmedDiagnosisHistory ?? [])]
+        : inj.confirmedDiagnosisHistory ?? [];
+
+      set((s) => ({
+        lastUndo: captureSnapshot(s, 'Record confirmed diagnosis'),
+        cases: s.cases.map((c) =>
+          c.id === caseId && c.caseFile
+            ? {
+                ...c,
+                diagnosis: inj.isPrimary ? nextDiag.diagnosis : c.diagnosis,
+                lastClinicalActionAt: state.demoClock,
+                caseFile: {
+                  ...c.caseFile,
+                  updatedAt: state.demoClock,
+                  injuries: c.caseFile.injuries.map((i) =>
+                    i.id === targetInjuryId
+                      ? {
+                          ...i,
+                          confirmedDiagnosis: nextDiag,
+                          confirmedDiagnosisHistory: prevHist,
+                        }
+                      : i
+                  ),
+                },
+                audit: [
+                  ...c.audit,
+                  makeAudit(
+                    s,
+                    `Confirmed Diagnosis (#${inj.number})`,
+                    inj.confirmedDiagnosis?.diagnosis ?? 'None',
+                    nextDiag.diagnosis,
+                    reason?.trim()
+                  ),
+                ],
+              }
+            : c
+        ),
+      }));
+      return { ok: true };
+    }
+
+    if (!target.caseFile.illness) return { ok: false, error: 'Illness record not found.' };
+    const prevDiag = target.caseFile.illness.confirmedDiagnosis;
+    if (prevDiag && !reason?.trim()) {
+      return { ok: false, error: 'A reason is required when updating an existing confirmed diagnosis.' };
+    }
+    const nextDiag: ConfirmedDiagnosisRecord = {
+      id: uid('diag'),
+      diagnosis: diagnosis.trim(),
+      code: code?.trim() ? code.trim() : undefined,
+      authorId: state.activeUserId,
+      authorName: actor?.name ?? 'Medic',
+      authorRole: state.activeRole,
+      recordedAt: state.demoClock,
+      reason: reason?.trim() || undefined,
+    };
+    const prevHist = prevDiag
+      ? [prevDiag, ...(target.caseFile.illness.confirmedDiagnosisHistory ?? [])]
+      : target.caseFile.illness.confirmedDiagnosisHistory ?? [];
+
+    set((s) => ({
+      lastUndo: captureSnapshot(s, 'Record confirmed diagnosis'),
+      cases: s.cases.map((c) =>
+        c.id === caseId && c.caseFile?.illness
+          ? {
+              ...c,
+              diagnosis: nextDiag.diagnosis,
+              lastClinicalActionAt: state.demoClock,
+              caseFile: {
+                ...c.caseFile,
+                updatedAt: state.demoClock,
+                illness: {
+                  ...c.caseFile.illness,
+                  confirmedDiagnosis: nextDiag,
+                  confirmedDiagnosisHistory: prevHist,
+                },
+              },
+              audit: [
+                ...c.audit,
+                makeAudit(
+                  s,
+                  'Confirmed Diagnosis (Illness)',
+                  prevDiag?.diagnosis ?? 'None',
+                  nextDiag.diagnosis,
+                  reason?.trim()
+                ),
+              ],
+            }
+          : c
+      ),
+    }));
+    return { ok: true };
+  },
+
+  saveCaseAssessment: (caseId, input) => {
+    const state = get();
+    const target = state.cases.find((c) => c.id === caseId);
+    if (!target?.caseFile) return { ok: false, error: 'Create the case file before adding assessments.' };
+    if (!canCreateOrEditCaseFile(target, state.activeUserId, state.activeRole)) {
+      return { ok: false, error: 'Not authorized.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+
+    if (input.id) {
+      const existing = target.caseFile.assessments.find((a) => a.id === input.id);
+      if (!existing) return { ok: false, error: 'Assessment entry not found.' };
+      if (existing.enteredInError) {
+        return { ok: false, error: 'Entered-in-error assessments cannot be modified.' };
+      }
+      const within15m =
+        !existing.isDraft &&
+        existing.signedAt &&
+        Math.abs(new Date(state.demoClock).getTime() - new Date(existing.signedAt).getTime()) <=
+          15 * 60 * 1000;
+      if (!existing.isDraft && !within15m) {
+        return {
+          ok: false,
+          error: 'Signed assessments past the 15-minute edit window are locked. Add an addendum instead.',
+        };
+      }
+      const updated: CaseAssessment = {
+        ...existing,
+        ...input,
+        id: existing.id,
+        authorId: existing.authorId,
+        authorName: existing.authorName,
+        authorRole: existing.authorRole,
+        addenda: existing.addenda,
+        signedAt: input.isDraft ? undefined : existing.signedAt ?? state.demoClock,
+      };
+      set((s) => ({
+        lastUndo: captureSnapshot(s, input.isDraft ? 'Update draft assessment' : 'Update assessment'),
+        cases: s.cases.map((c) =>
+          c.id === caseId && c.caseFile
+            ? {
+                ...c,
+                lastClinicalActionAt: state.demoClock,
+                caseFile: {
+                  ...c.caseFile,
+                  updatedAt: state.demoClock,
+                  assessments: c.caseFile.assessments.map((a) =>
+                    a.id === existing.id ? updated : a
+                  ),
+                },
+                audit: [
+                  ...c.audit,
+                  makeAudit(
+                    s,
+                    'Assessment',
+                    existing.isDraft ? 'Draft' : 'Signed (within 15m)',
+                    input.isDraft ? 'Draft updated' : 'Signed'
+                  ),
+                ],
+              }
+            : c
+        ),
+      }));
+      return { ok: true, assessmentId: existing.id };
+    }
+
+    const newId = uid('ass');
+    const created: CaseAssessment = {
+      ...input,
+      id: newId,
+      assessedAt: input.assessedAt || state.demoClock,
+      authorId: state.activeUserId,
+      authorName: actor?.name ?? state.activeRole,
+      authorRole: state.activeRole,
+      signedAt: input.isDraft ? undefined : state.demoClock,
+      addenda: [],
+    };
+
+    set((s) => ({
+      lastUndo: captureSnapshot(s, input.isDraft ? 'Save draft assessment' : 'Sign assessment'),
+      cases: s.cases.map((c) =>
+        c.id === caseId && c.caseFile
+          ? {
+              ...c,
+              lastClinicalActionAt: state.demoClock,
+              caseFile: {
+                ...c.caseFile,
+                updatedAt: state.demoClock,
+                assessments: [...c.caseFile.assessments, created],
+              },
+              audit: [
+                ...c.audit,
+                makeAudit(
+                  s,
+                  'Assessment',
+                  'New entry',
+                  input.isDraft ? 'Draft saved' : 'Signed assessment'
+                ),
+              ],
+            }
+          : c
+      ),
+    }));
+    return { ok: true, assessmentId: newId };
+  },
+
+  addAssessmentAddendum: (caseId, assessmentId, text) => {
+    const state = get();
+    const target = state.cases.find((c) => c.id === caseId);
+    if (!target?.caseFile) return { ok: false, error: 'Case file not found.' };
+    if (!canCreateOrEditCaseFile(target, state.activeUserId, state.activeRole)) {
+      return { ok: false, error: 'Not authorized.' };
+    }
+    if (!text.trim()) return { ok: false, error: 'Addendum text is required.' };
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+
+    set((s) => ({
+      lastUndo: captureSnapshot(s, 'Add assessment addendum'),
+      cases: s.cases.map((c) =>
+        c.id === caseId && c.caseFile
+          ? {
+              ...c,
+              lastClinicalActionAt: state.demoClock,
+              caseFile: {
+                ...c.caseFile,
+                updatedAt: state.demoClock,
+                assessments: c.caseFile.assessments.map((a) =>
+                  a.id === assessmentId
+                    ? {
+                        ...a,
+                        addenda: [
+                          ...a.addenda,
+                          {
+                            id: uid('aadd'),
+                            authorName: actor?.name ?? state.activeRole,
+                            createdAt: state.demoClock,
+                            text: text.trim(),
+                          },
+                        ],
+                      }
+                    : a
+                ),
+              },
+              audit: [
+                ...c.audit,
+                makeAudit(s, 'Assessment Addendum', 'Signed', 'Addendum appended', text.trim()),
+              ],
+            }
+          : c
+      ),
+    }));
+    return { ok: true };
+  },
+
+  markAssessmentEnteredInError: (caseId, assessmentId, reason) => {
+    const state = get();
+    const target = state.cases.find((c) => c.id === caseId);
+    if (!target?.caseFile) return { ok: false, error: 'Case file not found.' };
+    if (!canCreateOrEditCaseFile(target, state.activeUserId, state.activeRole)) {
+      return { ok: false, error: 'Not authorized.' };
+    }
+    if (!reason.trim()) return { ok: false, error: 'Reason is required.' };
+
+    set((s) => ({
+      lastUndo: captureSnapshot(s, 'Mark assessment entered in error'),
+      cases: s.cases.map((c) =>
+        c.id === caseId && c.caseFile
+          ? {
+              ...c,
+              lastClinicalActionAt: state.demoClock,
+              caseFile: {
+                ...c.caseFile,
+                updatedAt: state.demoClock,
+                assessments: c.caseFile.assessments.map((a) =>
+                  a.id === assessmentId
+                    ? { ...a, enteredInError: true, errorReason: reason.trim() }
+                    : a
+                ),
+              },
+              audit: [
+                ...c.audit,
+                makeAudit(s, 'Assessment', 'Active', 'Entered in error', reason.trim()),
+              ],
+            }
+          : c
+      ),
+    }));
+    return { ok: true };
+  },
+
+  addCaseEvidenceFile: (caseId, name, type) => {
+    const state = get();
+    const target = state.cases.find((c) => c.id === caseId);
+    if (!target) return { ok: false, error: 'Case not found.' };
+    if (!isInCaseCareTeam(target, state.activeUserId, state.activeRole)) {
+      return { ok: false, error: 'Not authorized.' };
+    }
+    if (!name.trim()) return { ok: false, error: 'File name is required.' };
+    const { date: today } = parseClock(state.demoClock);
+    const fileId = uid('file');
+
+    set((s) => ({
+      cases: s.cases.map((c) =>
+        c.id === caseId
+          ? {
+              ...c,
+              lastClinicalActionAt: state.demoClock,
+              files: [
+                ...c.files,
+                {
+                  id: fileId,
+                  name: name.trim(),
+                  type: type.trim() || 'Clinical Attachment',
+                  uploadedAt: today,
+                  status: 'Pending review',
+                },
+              ],
+              audit: [
+                ...c.audit,
+                makeAudit(s, 'Case File Attachment', 'None', name.trim()),
+              ],
+            }
+          : c
+      ),
+    }));
+    return { ok: true, fileId };
+  },
+
+  initiateReturnPlan: (caseId, reviewDate) =>
+    set((s) => {
+      if (s.activeRole !== 'Medic') return s;
+      const actor = s.users.find((u) => u.id === s.activeUserId);
+      return {
+        lastUndo: captureSnapshot(s, 'Initiate Return Plan'),
+        cases: s.cases.map((c) =>
+          c.id === caseId
+            ? {
+                ...c,
+                status: 'Under treatment',
+                lastClinicalActionAt: s.demoClock,
+                returnPlan: {
+                  id: uid('rp'),
+                  templateLabel: 'Example, review before use',
+                  currentStageNumber: 1,
+                  stages: buildTemplateStages(1),
+                  reviewDate,
+                  onHold: false,
+                  stageHistory: [
+                    {
+                      id: uid('sh'),
+                      date: s.demoClock,
+                      action: 'Started',
+                      toStage: 1,
+                      actorName: actor?.name ?? 'Medic',
+                      reason: 'Return Plan initiated from template',
+                    },
+                  ],
+                  proposals: [],
+                  concerns: [],
+                },
+                audit: [
+                  ...c.audit,
+                  makeAudit(s, 'Return Plan', 'None', 'Initiated Stage 1'),
+                ],
+              }
+            : c
+        ),
+      };
+    }),
+
+  toggleCriterion: (caseId, stageNumber, criterionId) =>
+    set((s) => {
+      const actor = s.users.find((u) => u.id === s.activeUserId);
+      return {
+        cases: s.cases.map((c) => {
+          if (c.id !== caseId || !c.returnPlan) return c;
+          return {
+            ...c,
+            returnPlan: {
+              ...c.returnPlan,
+              stages: c.returnPlan.stages.map((st) =>
+                st.stageNumber === stageNumber
+                  ? {
+                      ...st,
+                      criteria: st.criteria.map((cr) =>
+                        cr.id === criterionId
+                          ? {
+                              ...cr,
+                              completed: !cr.completed,
+                              completedBy: !cr.completed ? actor?.name : undefined,
+                              completedAt: !cr.completed ? s.demoClock : undefined,
+                            }
+                          : cr
+                      ),
+                    }
+                  : st
+              ),
+            },
+          };
+        }),
+      };
+    }),
+
+  advanceOrChangeStage: (caseId, action, targetStageNumber, reason) =>
+    set((s) => {
+      if (s.activeRole !== 'Medic') return s;
+      const target = s.cases.find((c) => c.id === caseId);
+      if (!target?.returnPlan) return s;
+      const actor = s.users.find((u) => u.id === s.activeUserId);
+      const fromStage = target.returnPlan.currentStageNumber;
+      const newStageObj = target.returnPlan.stages.find(
+        (st) => st.stageNumber === targetStageNumber
+      );
+      if (!newStageObj) return s;
+
+      const { date: today } = parseClock(s.demoClock);
+      const isClearingToFit = newStageObj.mappedAvailability === 'Fit';
+      const athUser = s.users.find((u) => u.athleteId === target.athleteId);
+
+      const nextCases = s.cases.map((c) => {
+        if (c.id !== caseId || !c.returnPlan) return c;
+        return {
+          ...c,
+          status: isClearingToFit ? ('Monitoring' as const) : ('Under treatment' as const),
+          caseAvailability: newStageObj.mappedAvailability,
+          nextReviewDate: c.nextReviewDate ?? c.returnPlan.reviewDate,
+          limits:
+            newStageObj.mappedAvailability === 'Restricted'
+              ? {
+                  permittedActivities: [...newStageObj.permittedActivities],
+                  notAllowedActivities: c.limits?.notAllowedActivities ?? ['Full contact'],
+                  competitionAllowed: newStageObj.competitionAllowed,
+                  coachInstruction:
+                    c.limits?.coachInstruction || `Return Plan Stage ${targetStageNumber}`,
+                }
+              : undefined,
+          medicalHold: newStageObj.mappedAvailability === 'Unfit' ? true : false,
+          lastClinicalActionAt: s.demoClock,
+          returnPlan: {
+            ...c.returnPlan,
+            currentStageNumber: targetStageNumber,
+            onHold: action === 'Held',
+            holdReason: action === 'Held' ? reason : undefined,
+            stageHistory: [
+              ...c.returnPlan.stageHistory,
+              {
+                id: uid('sh'),
+                date: s.demoClock,
+                action,
+                fromStage,
+                toStage: targetStageNumber,
+                actorName: actor?.name ?? 'Medic',
+                reason,
+              },
+            ],
+          },
+          audit: [
+            ...c.audit,
+            makeAudit(
+              s,
+              'Return Plan Stage',
+              `Stage ${fromStage}`,
+              `${action} -> Stage ${targetStageNumber} (${newStageObj.name})`,
+              reason
+            ),
+          ],
+        };
+      });
+
+      const nextAthletes = s.athletes.map((a) => {
+        if (a.id !== target.athleteId) return a;
+        const synced = syncAthleteFromCases(a, nextCases);
+        return {
+          ...synced,
+          returnPeriodStartDate:
+            targetStageNumber >= 5 ? a.returnPeriodStartDate ?? today : a.returnPeriodStartDate,
+          returnPeriodDays: targetStageNumber >= 5 ? 28 : a.returnPeriodDays,
+        };
+      });
+
+      const updatedAth = nextAthletes.find((a) => a.id === target.athleteId)!;
+      const nextSessions = updateUpcomingSessionSnapshotsForAthlete(
+        s.sessions,
+        updatedAth,
+        nextCases,
+        s.demoClock
+      );
+
+      return {
+        lastUndo: captureSnapshot(s, `Return Plan ${action}`),
+        cases: nextCases,
+        athletes: nextAthletes,
+        sessions: nextSessions,
+        notifications: [
+          {
+            id: uid('notif'),
+            targetUserId: athUser?.id ?? target.athleteId,
+            message: `Your training status has been updated (${updatedAth.availability}).`,
+            createdAt: s.demoClock,
+            read: false,
+            linkView: 'my-status',
+          },
+          ...s.notifications,
+        ],
+      };
+    }),
+
+  proposeStageChange: (caseId, toStage, rationale) =>
+    set((s) => {
+      const target = s.cases.find((c) => c.id === caseId);
+      if (!target?.returnPlan) return s;
+      const actor = s.users.find((u) => u.id === s.activeUserId);
+      return {
+        lastUndo: captureSnapshot(s, 'Propose stage change'),
+        cases: s.cases.map((c) =>
+          c.id === caseId && c.returnPlan
+            ? {
+                ...c,
+                returnPlan: {
+                  ...c.returnPlan,
+                  proposals: [
+                    ...c.returnPlan.proposals,
+                    {
+                      id: uid('prop'),
+                      proposedById: s.activeUserId,
+                      proposedByName: actor?.name ?? 'Physiotherapist',
+                      proposedAt: s.demoClock,
+                      fromStage: c.returnPlan.currentStageNumber,
+                      toStage,
+                      rationale,
+                      status: 'Pending',
+                    },
+                  ],
+                },
+                audit: [
+                  ...c.audit,
+                  makeAudit(
+                    s,
+                    'Stage Proposal',
+                    `Stage ${c.returnPlan.currentStageNumber}`,
+                    `Proposed Stage ${toStage} by ${actor?.name ?? 'Physiotherapist'}`,
+                    rationale
+                  ),
+                ],
+              }
+            : c
+        ),
+        notifications: [
+          {
+            id: uid('notif'),
+            targetRole: 'Medic',
+            message: `Return Plan stage proposal submitted by ${actor?.name ?? 'Physiotherapist'}.`,
+            createdAt: s.demoClock,
+            read: false,
+          },
+          ...s.notifications,
+        ],
+      };
+    }),
+
+  decideStageProposal: (caseId, proposalId, approve, reason) => {
+    const state = get();
+    if (state.activeRole !== 'Medic') return;
+    const target = state.cases.find((c) => c.id === caseId);
+    const prop = target?.returnPlan?.proposals.find((p) => p.id === proposalId);
+    if (!target || !prop) return;
+
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    set((s) => ({
+      cases: s.cases.map((c) =>
+        c.id === caseId && c.returnPlan
+          ? {
+              ...c,
+              returnPlan: {
+                ...c.returnPlan,
+                proposals: c.returnPlan.proposals.map((p) =>
+                  p.id === proposalId
+                    ? {
+                        ...p,
+                        status: approve ? 'Approved' : 'Rejected',
+                        decidedBy: actor?.name ?? 'Medic',
+                        decidedAt: s.demoClock,
+                        decisionReason: reason,
+                      }
+                    : p
+                ),
+              },
+            }
+          : c
+      ),
+    }));
+
+    if (approve) {
+      get().advanceOrChangeStage(caseId, 'Advanced', prop.toStage, reason);
+    }
+  },
+
+  recordConcern: (caseId, targetDecision, note) =>
+    set((s) => {
+      const actor = s.users.find((u) => u.id === s.activeUserId);
+      return {
+        lastUndo: captureSnapshot(s, 'Record concern'),
+        cases: s.cases.map((c) =>
+          c.id === caseId && c.returnPlan
+            ? {
+                ...c,
+                returnPlan: {
+                  ...c.returnPlan,
+                  concerns: [
+                    ...c.returnPlan.concerns,
+                    {
+                      id: uid('conc'),
+                      recordedById: s.activeUserId,
+                      recordedByName: actor?.name ?? 'Physiotherapist',
+                      recordedAt: s.demoClock,
+                      targetDecision,
+                      note,
+                      acknowledgedByMedic: false,
+                    },
+                  ],
+                },
+                audit: [
+                  ...c.audit,
+                  makeAudit(s, 'Clinician Concern', targetDecision, 'Concern recorded', note),
+                ],
+              }
+            : c
+        ),
+        notifications: [
+          {
+            id: uid('notif'),
+            targetRole: 'Medic',
+            message: `Clinical team concern recorded by ${actor?.name ?? 'Physiotherapist'}.`,
+            createdAt: s.demoClock,
+            read: false,
+          },
+          ...s.notifications,
+        ],
+      };
+    }),
+
+  athleteAskToReturn: (caseId) =>
+    set((s) => {
+      const actor = s.users.find((u) => u.id === s.activeUserId);
+      return {
+        lastUndo: captureSnapshot(s, 'Ask to return'),
+        cases: s.cases.map((c) =>
+          c.id === caseId
+            ? {
+                ...c,
+                athleteRequestedReturn: true,
+                athleteRequestedReturnAt: s.demoClock,
+                audit: [
+                  ...c.audit,
+                  makeAudit(s, 'Athlete Action', 'In care', 'Asked to return'),
+                ],
+              }
+            : c
+        ),
+        notifications: [
+          {
+            id: uid('notif'),
+            targetRole: 'Medic',
+            message: `${actor?.name ?? 'An athlete'} submitted a return check request.`,
+            createdAt: s.demoClock,
+            read: false,
+          },
+          ...s.notifications,
+        ],
+      };
+    }),
+
+  athleteNotReady: (caseId, note) =>
+    set((s) => ({
+      lastUndo: captureSnapshot(s, 'Report not ready'),
+      cases: s.cases.map((c) =>
+        c.id === caseId
+          ? {
+              ...c,
+              athleteNotReadyNote: note,
+              athleteRequestedReturn: false,
+              audit: [
+                ...c.audit,
+                makeAudit(s, 'Athlete Action', 'Active', 'Athlete indicated not ready', note),
+              ],
+            }
+          : c
+      ),
+      notifications: [
+        {
+          id: uid('notif'),
+          targetRole: 'Medic',
+          message: 'An athlete logged a follow-up update indicating they are not ready to progress.',
+          createdAt: s.demoClock,
+          read: false,
+        },
+        ...s.notifications,
+      ],
+    })),
+}));
