@@ -9,6 +9,7 @@ import { BatteriesLibraryPage } from './components/library/BatteriesLibraryPage'
 import { BenchmarksLibraryPage } from './components/library/BenchmarksLibraryPage';
 import { LibraryOverviewPage } from './components/library/LibraryOverviewPage';
 import { LibrarySettingsPage } from './components/library/LibrarySettingsPage';
+import { RankingsPage } from './components/library/RankingsPage';
 import { ResultsWorkspacePage } from './components/library/ResultsWorkspacePage';
 import { TestingRoundsPage } from './components/library/TestingRoundsPage';
 import { TestsLibraryPage } from './components/library/TestsLibraryPage';
@@ -106,12 +107,15 @@ function ViewRouter() {
   if (
     activeNav === 'morning-check' ||
     activeNav === 'my-log' ||
-    activeNav === 'my-status'
+    activeNav === 'my-status' ||
+    activeNav === 'my-results' ||
+    activeNav === 'my-rosters' ||
+    activeNav === 'my-tests'
   ) {
     if (activeRole !== 'Athlete') {
-      return <AccessDeniedView resourceName="Athlete Personal Check-In" requiredRoles="Athlete" />;
+      return <AccessDeniedView resourceName="Athlete Portal" requiredRoles="Athlete" />;
     }
-    return <AthleteExperience section={activeNav} />;
+    return <AthleteExperience section={activeNav === 'my-tests' ? 'my-results' : activeNav} />;
   }
 
   if (activeNav === 'inbox') {
@@ -142,6 +146,7 @@ function ViewRouter() {
     if (activeNav === 'library-benchmarks') return <BenchmarksLibraryPage />;
     if (activeNav === 'library-rounds') return <TestingRoundsPage />;
     if (activeNav === 'library-results') return <ResultsWorkspacePage />;
+    if (activeNav === 'library-rankings') return <RankingsPage />;
     if (activeNav === 'library-settings') {
       if (!canManageLibrarySettings(activeRole)) {
         return <AccessDeniedView resourceName="Library Settings" requiredRoles="Admin" />;

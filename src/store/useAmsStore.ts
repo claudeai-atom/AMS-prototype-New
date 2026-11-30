@@ -153,7 +153,11 @@ export type NavSection =
   | 'library-benchmarks'
   | 'library-rounds'
   | 'library-results'
+  | 'library-rankings'
   | 'library-settings'
+  | 'my-tests'
+  | 'my-results'
+  | 'my-rosters'
   | 'access-denied';
 
 export interface LibraryResultsContext {
@@ -229,6 +233,10 @@ export interface AmsStore extends SeedState {
   libraryResultsContext: LibraryResultsContext;
   librarySaveStatus: { state: 'idle' | 'saving' | 'saved' | 'error'; timeLabel?: string };
   simulatedFailNextResultSave: boolean;
+  athleteProfileInitialTab: string;
+  athleteTestBaselines: Record<string, string>;
+  rankingContext: { rosterId?: string; testId?: string; batteryId?: string } | null;
+  benchmarkPreTestId: string | null;
 
   // Navigation & Shell
   setNav: (nav: NavSection) => void;
@@ -240,9 +248,12 @@ export interface AmsStore extends SeedState {
       | 'library-benchmarks'
       | 'library-rounds'
       | 'library-results'
+      | 'library-rankings'
       | 'library-settings',
     returnTarget?: { nav: NavSection; label: string } | null
   ) => void;
+  openLibraryRankings: (ctx?: { rosterId?: string; testId?: string; batteryId?: string }) => void;
+  openBenchmarkBuilderForTest: (testId: string) => void;
   openLibraryResults: (partial: Partial<LibraryResultsContext>) => void;
   setLibraryRouteFilters: (partial: Partial<LibraryRouteFilters>) => void;
   setLibraryBuilderContext: (ctx: LibraryBuilderContext) => void;
@@ -253,7 +264,7 @@ export interface AmsStore extends SeedState {
   triggerFailNextResultSave: () => void;
   openSession: (sessionId: string) => void;
   openSessionLoad: (sessionId: string) => void;
-  openAthleteProfile: (athleteId: string) => void;
+  openAthleteProfile: (athleteId: string, initialTab?: string) => void;
   openProgramme: (programmeId: string) => void;
   openCase: (caseId: string) => void;
   toggleDarkMode: () => void;
@@ -635,13 +646,31 @@ export interface AmsStore extends SeedState {
   saveBatteryDraft: (
     draft: Partial<LibraryBattery>,
     editingId?: string,
-    step?: 1 | 2 | 3 | 4
+    step?: 1 | 2 | 3 | 4,
+    keepReadyState?: boolean
   ) => { ok: boolean; batteryId?: string; error?: string };
   publishBattery: (
     draft: Partial<LibraryBattery>,
     editingId?: string
   ) => { ok: boolean; batteryId?: string; error?: string };
   copyLibraryBattery: (sourceId: string) => { ok: boolean; batteryId?: string; error?: string };
+  toggleBatteryInactive: (
+    batteryId: string,
+    inactive: boolean
+  ) => { ok: boolean; error?: string };
+  setAthleteTestBaseline: (
+    athleteId: string,
+    testId: string,
+    resultId: string
+  ) => { ok: boolean; error?: string };
+  clearAthleteTestBaseline: (
+    athleteId: string,
+    testId: string
+  ) => { ok: boolean; error?: string };
+  setRosterAthleteRanking: (
+    rosterId: string,
+    enabled: boolean
+  ) => { ok: boolean; error?: string };
 
   saveBenchmarkDraft: (
     draft: Partial<LibraryBenchmark>,
@@ -834,6 +863,32 @@ function makeAudit(
     newValue,
     reason,
   };
+}
+
+function benchmarksOverlapAthleteGroup(a: LibraryBenchmark, b: LibraryBenchmark): boolean {
+  if (a.rows.length === 0 || b.rows.length === 0) return true;
+  return a.rows.some((ra) =>
+    b.rows.some((rb) => {
+      const sportMatch =
+        ra.sport === 'All sports' || rb.sport === 'All sports' || ra.sport === rb.sport;
+      const genderMatch =
+        ra.gender === 'Any' || rb.gender === 'Any' || ra.gender === rb.gender;
+      const ageMatch = ra.ageMin <= rb.ageMax && rb.ageMin <= ra.ageMax;
+      const weightMatch =
+        !ra.weightClass ||
+        !rb.weightClass ||
+        ra.weightClass.trim().toLowerCase() === rb.weightClass.trim().toLowerCase();
+      const eventMatch =
+        !ra.event ||
+        !rb.event ||
+        ra.event.trim().toLowerCase() === rb.event.trim().toLowerCase();
+      const levelMatch =
+        !ra.level ||
+        !rb.level ||
+        ra.level.trim().toLowerCase() === rb.level.trim().toLowerCase();
+      return sportMatch && genderMatch && ageMatch && weightMatch && eventMatch && levelMatch;
+    })
+  );
 }
 
 function captureSnapshot(state: AmsStore, label: string): UndoSnapshot {
@@ -1281,6 +1336,10 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
   libraryResultsContext: { tab: 'to-record', entryMode: 'list' },
   librarySaveStatus: { state: 'idle' },
   simulatedFailNextResultSave: false,
+  athleteProfileInitialTab: 'overview',
+  athleteTestBaselines: {},
+  rankingContext: null,
+  benchmarkPreTestId: null,
 
   setNav: (nav) => set({ activeNav: nav }),
 
@@ -1288,12 +1347,28 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
     set((s) => ({
       activeNav: nav,
       libraryBuilderContext: { mode: 'none' },
+      benchmarkPreTestId: null,
       libraryResultsContext:
         nav === 'library-results'
           ? { tab: s.libraryResultsContext.tab, entryMode: 'list' }
           : s.libraryResultsContext,
       libraryReturnTarget:
         returnTarget !== undefined ? returnTarget : s.libraryReturnTarget,
+    })),
+
+  openLibraryRankings: (ctx) =>
+    set({
+      activeNav: 'library-rankings',
+      libraryBuilderContext: { mode: 'none' },
+      rankingContext: ctx ?? null,
+    }),
+
+  openBenchmarkBuilderForTest: (testId) =>
+    set((s) => ({
+      activeNav: 'library-benchmarks',
+      benchmarkPreTestId: testId,
+      libraryBuilderContext: { mode: 'benchmark-create', step: 1 },
+      libraryRouteFilters: { ...s.libraryRouteFilters, benchmarksTab: 'All' },
     })),
 
   openLibraryResults: (partial) =>
@@ -1323,8 +1398,12 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
   openSessionLoad: (sessionId) =>
     set({ selectedLoadSessionId: sessionId, activeNav: 'rpe' }),
 
-  openAthleteProfile: (athleteId) =>
-    set({ selectedAthleteId: athleteId, activeNav: 'athlete-profile' }),
+  openAthleteProfile: (athleteId, initialTab) =>
+    set({
+      selectedAthleteId: athleteId,
+      athleteProfileInitialTab: initialTab ?? 'overview',
+      activeNav: 'athlete-profile',
+    }),
 
   openProgramme: (programmeId) =>
     set({ selectedProgrammeId: programmeId, activeNav: 'programmes' }),
@@ -1463,6 +1542,10 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
       libraryResultsContext: { tab: 'to-record', entryMode: 'list' },
       librarySaveStatus: { state: 'idle' },
       simulatedFailNextResultSave: false,
+      athleteProfileInitialTab: 'overview',
+      athleteTestBaselines: {},
+      rankingContext: null,
+      benchmarkPreTestId: null,
     });
   },
 
@@ -5670,6 +5753,9 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
       countingRule: draft.countingRule ?? 'Best',
       instructions: draft.instructions ?? '',
       bodyMeasureMethod: draft.bodyMeasureMethod,
+      anthropometryGroup: draft.anthropometryGroup,
+      negAllowed: draft.negAllowed,
+      minSecEntry: draft.minSecEntry,
       ratingConfig: draft.ratingConfig,
       mainMeasureName: draft.mainMeasureName,
       extraMeasures: draft.extraMeasures ?? [],
@@ -5696,6 +5782,7 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
 
     set((s) => ({
       libraryTests: [created, ...s.libraryTests],
+      libraryRouteFilters: { ...s.libraryRouteFilters, testsTab: 'Organisation' },
       librarySaveStatus: { state: 'saved', timeLabel: now.slice(11, 16) },
     }));
     return { ok: true, testId: newId };
@@ -5759,6 +5846,7 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
 
     set((s) => ({
       libraryTests: [copied, ...s.libraryTests],
+      libraryRouteFilters: { ...s.libraryRouteFilters, testsTab: 'Organisation' },
     }));
     return { ok: true, testId: newId };
   },
@@ -6026,7 +6114,7 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
     return { ok: true, testId: newId };
   },
 
-  saveBatteryDraft: (draft, editingId, step) => {
+  saveBatteryDraft: (draft, editingId, step, keepReadyState) => {
     const state = get();
     if (!canCreateLibraryAssets(state.activeRole)) {
       return { ok: false, error: 'Permission denied.' };
@@ -6040,14 +6128,24 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
       if (existing.origin === 'Built-in') {
         return { ok: false, error: 'Built-in batteries are read-only; copy existing first.' };
       }
+      const nextState =
+        keepReadyState && existing.state === 'Ready' ? 'Ready' : 'Draft';
       const next: LibraryBattery = {
         ...existing,
         ...draft,
         origin: 'Custom',
-        state: 'Draft',
-        draftStep: step ?? existing.draftStep ?? 1,
+        state: nextState,
+        draftStep: nextState === 'Ready' ? undefined : step ?? existing.draftStep ?? 1,
         updatedAt: now,
-        audit: [...existing.audit, makeAudit(state, 'Battery', existing.state, 'Draft saved')],
+        audit: [
+          ...existing.audit,
+          makeAudit(
+            state,
+            'Battery',
+            existing.state,
+            nextState === 'Ready' ? 'Ready updated' : 'Draft saved'
+          ),
+        ],
       };
       set((s) => ({
         libraryBatteries: s.libraryBatteries.map((b) => (b.id === editingId ? next : b)),
@@ -6062,10 +6160,12 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
       name: (draft.name ?? 'Untitled Battery').trim() || 'Untitled Battery',
       origin: 'Custom',
       description: draft.description,
+      intendedGroup: draft.intendedGroup,
       sports: draft.sports ?? [],
       ageMin: draft.ageMin,
       ageMax: draft.ageMax,
       state: 'Draft',
+      inactive: false,
       draftStep: step ?? 1,
       tests: draft.tests ?? [],
       variants: draft.variants ?? [],
@@ -6079,6 +6179,7 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
 
     set((s) => ({
       libraryBatteries: [created, ...s.libraryBatteries],
+      libraryRouteFilters: { ...s.libraryRouteFilters, batteriesTab: 'Organisation' },
       librarySaveStatus: { state: 'saved', timeLabel: now.slice(11, 16) },
     }));
     return { ok: true, batteryId: newId };
@@ -6099,7 +6200,7 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
     if (errs.length > 0) {
       return { ok: false, error: errs[0].message };
     }
-    const saved = get().saveBatteryDraft(draft, editingId, 4);
+    const saved = get().saveBatteryDraft(draft, editingId, 4, true);
     if (!saved.ok || !saved.batteryId) return saved;
     const bid = saved.batteryId;
 
@@ -6115,6 +6216,7 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
             }
           : b
       ),
+      libraryRouteFilters: { ...s.libraryRouteFilters, batteriesTab: 'Organisation' },
     }));
     return { ok: true, batteryId: bid };
   },
@@ -6144,6 +6246,7 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
       name: uniqueName,
       origin: 'Custom',
       state: 'Draft',
+      inactive: false,
       draftStep: 1,
       createdById: state.activeUserId,
       createdByName: actor?.name ?? 'Staff',
@@ -6153,8 +6256,94 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
     };
     set((s) => ({
       libraryBatteries: [copied, ...s.libraryBatteries],
+      libraryRouteFilters: { ...s.libraryRouteFilters, batteriesTab: 'Organisation' },
     }));
     return { ok: true, batteryId: newId };
+  },
+
+  toggleBatteryInactive: (batteryId, inactive) => {
+    const state = get();
+    if (!canCreateLibraryAssets(state.activeRole)) {
+      return { ok: false, error: 'Permission denied.' };
+    }
+    const target = state.libraryBatteries.find((b) => b.id === batteryId);
+    if (!target) return { ok: false, error: 'Battery not found.' };
+    if (target.origin === 'Built-in') {
+      return { ok: false, error: 'Built-in batteries cannot be made inactive here.' };
+    }
+    set((s) => ({
+      libraryBatteries: s.libraryBatteries.map((b) =>
+        b.id === batteryId
+          ? {
+              ...b,
+              inactive,
+              updatedAt: s.demoClock,
+              audit: [
+                ...b.audit,
+                makeAudit(
+                  s,
+                  'Battery status',
+                  b.inactive ? 'Inactive' : 'Active',
+                  inactive ? 'Inactive' : 'Active'
+                ),
+              ],
+            }
+          : b
+      ),
+    }));
+    return { ok: true };
+  },
+
+  setAthleteTestBaseline: (athleteId, testId, resultId) => {
+    const state = get();
+    const allowed =
+      state.activeRole === 'Admin' ||
+      state.activeRole === 'Coach' ||
+      state.activeRole === 'S&C Coach';
+    if (!allowed) {
+      return { ok: false, error: 'Only Admin, Coach, or S&C Coach can set a comparison baseline.' };
+    }
+    const key = `${athleteId}::${testId}`;
+    set((s) => ({
+      lastUndo: captureSnapshot(s, 'Set baseline result'),
+      athleteTestBaselines: { ...s.athleteTestBaselines, [key]: resultId },
+    }));
+    return { ok: true };
+  },
+
+  clearAthleteTestBaseline: (athleteId, testId) => {
+    const state = get();
+    const allowed =
+      state.activeRole === 'Admin' ||
+      state.activeRole === 'Coach' ||
+      state.activeRole === 'S&C Coach';
+    if (!allowed) {
+      return { ok: false, error: 'Permission denied.' };
+    }
+    const key = `${athleteId}::${testId}`;
+    set((s) => {
+      const next = { ...s.athleteTestBaselines };
+      delete next[key];
+      return {
+        lastUndo: captureSnapshot(s, 'Reset comparison baseline'),
+        athleteTestBaselines: next,
+      };
+    });
+    return { ok: true };
+  },
+
+  setRosterAthleteRanking: (rosterId, enabled) => {
+    const state = get();
+    if (state.activeRole !== 'Admin') {
+      return { ok: false, error: 'Only an Admin can turn athlete roster rankings on or off.' };
+    }
+    set((s) => ({
+      lastUndo: captureSnapshot(s, 'Toggle athlete roster rankings'),
+      rosters: s.rosters.map((r) =>
+        r.id === rosterId ? { ...r, athleteRosterRankingEnabled: enabled } : r
+      ),
+    }));
+    return { ok: true };
   },
 
   saveBenchmarkDraft: (draft, editingId, step) => {
@@ -6195,12 +6384,15 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
       measureKey: draft.measureKey ?? 'main',
       criterionId: draft.criterionId,
       source: draft.source ?? '',
+      purpose: draft.purpose,
+      ageRule: draft.ageRule,
       form: draft.form ?? 'Bands',
       cutoffDirection: draft.cutoffDirection,
       state: 'Draft',
       isMain: false,
       hiddenFromAthletes: draft.hiddenFromAthletes ?? false,
       effectiveFrom: draft.effectiveFrom,
+      effectiveTo: draft.effectiveTo,
       draftStep: step ?? 1,
       rows: draft.rows ?? [],
       createdById: state.activeUserId,
@@ -6212,6 +6404,7 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
 
     set((s) => ({
       libraryBenchmarks: [created, ...s.libraryBenchmarks],
+      libraryRouteFilters: { ...s.libraryRouteFilters, benchmarksTab: 'All' },
       librarySaveStatus: { state: 'saved', timeLabel: now.slice(11, 16) },
     }));
     return { ok: true, benchmarkId: newId };
@@ -6222,11 +6415,13 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
     const target = state.libraryBenchmarks.find((b) => b.id === benchmarkId);
     if (!target) return { ok: false, error: 'Benchmark not found.' };
     const { date: today } = parseClock(state.demoClock);
+    const targetTest = state.libraryTests.find((t) => t.id === target.testId);
     const { errors } = validateBenchmarkDraft(
       target,
       state.libraryBenchmarks,
       today,
-      benchmarkId
+      benchmarkId,
+      targetTest
     );
     if (errors.length > 0) {
       return { ok: false, error: errors[0].message };
@@ -6255,11 +6450,13 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
     const target = state.libraryBenchmarks.find((b) => b.id === benchmarkId);
     if (!target) return { ok: false, error: 'Benchmark not found.' };
     const { date: today } = parseClock(state.demoClock);
+    const targetTest = state.libraryTests.find((t) => t.id === target.testId);
     const { errors } = validateBenchmarkDraft(
       target,
       state.libraryBenchmarks,
       today,
-      benchmarkId
+      benchmarkId,
+      targetTest
     );
     if (errors.length > 0) {
       return { ok: false, error: errors[0].message };
@@ -6292,7 +6489,8 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
           b.testId === target.testId &&
           b.measureKey === target.measureKey &&
           (b.criterionId ?? '') === (target.criterionId ?? '') &&
-          b.isMain
+          b.isMain &&
+          benchmarksOverlapAthleteGroup(b, target)
         ) {
           return { ...b, isMain: false };
         }
@@ -6353,7 +6551,8 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
           b.testId === target.testId &&
           b.measureKey === target.measureKey &&
           (b.criterionId ?? '') === (target.criterionId ?? '') &&
-          b.isMain
+          b.isMain &&
+          benchmarksOverlapAthleteGroup(b, target)
         ) {
           return { ...b, isMain: false };
         }

@@ -848,52 +848,116 @@ export function ChartCard({
   chartSlot,
   tableSlot,
   legend,
+  summary,
+  showToggles,
+  headerExtra,
+  minHeightClass = 'min-h-[220px]',
+  lazyReveal = false,
 }: {
   title: string;
   subtitle?: string;
   chartSlot: ReactNode;
   tableSlot: ReactNode;
   legend?: ReactNode;
+  summary?: string;
+  showToggles?: Array<{ key: string; label: string; checked: boolean; onToggle: () => void }>;
+  headerExtra?: ReactNode;
+  minHeightClass?: string;
+  lazyReveal?: boolean;
 }) {
   const [mode, setMode] = useState<'chart' | 'table'>('chart');
+  const [revealed, setRevealed] = useState(!lazyReveal);
+  const hostRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!lazyReveal || revealed) return;
+    if (typeof IntersectionObserver === 'undefined') {
+      setRevealed(true);
+      return;
+    }
+    const node = hostRef.current;
+    if (!node) return;
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setRevealed(true);
+          obs.disconnect();
+        }
+      },
+      { rootMargin: '120px' }
+    );
+    obs.observe(node);
+    return () => obs.disconnect();
+  }, [lazyReveal, revealed]);
+
   return (
-    <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3 dark:border-slate-800 dark:bg-slate-900">
+    <div
+      ref={hostRef}
+      className="rounded-xl border border-slate-200 bg-white p-4 space-y-3 dark:border-slate-800 dark:bg-slate-900"
+    >
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
+        <div className="min-w-0 space-y-0.5">
           <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{title}</h3>
           {subtitle && (
             <p className="text-xs text-slate-500 dark:text-slate-400">{subtitle}</p>
           )}
         </div>
-        <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs dark:border-slate-700 dark:bg-slate-800">
-          <button
-            type="button"
-            onClick={() => setMode('chart')}
-            className={cn(
-              'rounded-md px-2.5 py-1 font-medium cursor-pointer',
-              mode === 'chart'
-                ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
-                : 'text-slate-600 dark:text-slate-400'
-            )}
-          >
-            Chart
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode('table')}
-            className={cn(
-              'rounded-md px-2.5 py-1 font-medium cursor-pointer',
-              mode === 'table'
-                ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
-                : 'text-slate-600 dark:text-slate-400'
-            )}
-          >
-            Table
-          </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {headerExtra}
+          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs dark:border-slate-700 dark:bg-slate-800">
+            <button
+              type="button"
+              onClick={() => setMode('chart')}
+              className={cn(
+                'rounded-md px-2.5 py-1 font-medium cursor-pointer',
+                mode === 'chart'
+                  ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
+                  : 'text-slate-600 dark:text-slate-400'
+              )}
+            >
+              Chart
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('table')}
+              className={cn(
+                'rounded-md px-2.5 py-1 font-medium cursor-pointer',
+                mode === 'table'
+                  ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
+                  : 'text-slate-600 dark:text-slate-400'
+              )}
+            >
+              Table
+            </button>
+          </div>
         </div>
       </div>
+      {summary && (
+        <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">{summary}</p>
+      )}
+      {showToggles && showToggles.length > 0 && (
+        <div className="flex flex-wrap items-center gap-3 pt-0.5 text-xs">
+          {showToggles.map((t) => (
+            <label
+              key={t.key}
+              className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-300 cursor-pointer"
+            >
+              <input type="checkbox" checked={t.checked} onChange={t.onToggle} />
+              <span>{t.label}</span>
+            </label>
+          ))}
+        </div>
+      )}
       {legend && <div className="text-xs text-slate-600 dark:text-slate-400">{legend}</div>}
-      <div className="min-h-[220px]">{mode === 'chart' ? chartSlot : tableSlot}</div>
+      <div className={minHeightClass}>
+        {!revealed ? (
+          <div className="h-[220px] rounded-lg bg-slate-50 dark:bg-slate-800/40 animate-pulse" />
+        ) : mode === 'chart' ? (
+          chartSlot
+        ) : (
+          tableSlot
+        )}
+      </div>
     </div>
   );
 }

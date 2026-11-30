@@ -122,6 +122,7 @@ export interface Roster {
   coachIds: string[];
   teamManagerIds: string[];
   athleteIds: string[];
+  athleteRosterRankingEnabled?: boolean;
 }
 
 export interface Venue {
@@ -820,7 +821,7 @@ export const LIBRARY_TEST_DOMAINS = [
 export type LibraryTestDomain = (typeof LIBRARY_TEST_DOMAINS)[number];
 
 export type LibraryTestDirection = 'Higher is better' | 'Lower is better' | 'No direction';
-export type LibraryCountingRule = 'Best' | 'Last' | 'Average';
+export type LibraryCountingRule = 'Best' | 'Last' | 'Average' | 'Median' | 'Sum';
 export type LibraryTestOrigin = 'Built-in' | 'Template' | 'Custom';
 export type LibraryTestState = 'Draft' | 'Validated' | 'Ready' | 'Disabled';
 export type LibraryBodyMeasureMethod =
@@ -870,8 +871,14 @@ export interface LibraryTest {
   validMax?: number;
   decimals: 0 | 1 | 2 | 3;
   attempts: number; // 1..20
+  systemDefaultAttemptsRule?: boolean;
   countingRule: LibraryCountingRule;
   instructions: string; // e.g. 'Content not yet written' for built-ins
+  sourceLabel?: string; // e.g. 'Fit India' for built-in defaults
+  methodBrief?: string;
+  negAllowed?: boolean;
+  minSecEntry?: boolean;
+  anthropometryGroup?: 'Body size' | 'Skinfolds' | 'Girths' | 'Breadths';
   bodyMeasureMethod?: LibraryBodyMeasureMethod;
   ratingConfig?: LibraryRatingConfig;
   mainMeasureName?: string;
@@ -907,6 +914,7 @@ export interface LibraryTest {
 export interface LibraryBatteryTestItem {
   testId: string;
   station?: string;
+  note?: string;
   eitherOfGroup?: string; // e.g. 'Endurance choice'
 }
 
@@ -917,6 +925,7 @@ export interface LibraryBatteryVariant {
   ageMin: number;
   ageMax: number;
   testIds: string[];
+  eitherOfGroup?: string;
 }
 
 export interface LibraryBattery {
@@ -925,15 +934,18 @@ export interface LibraryBattery {
   origin: 'Built-in' | 'Custom';
   description?: string;
   sports: RosterSport[];
+  intendedGroup?: string;
   ageMin?: number;
   ageMax?: number;
   state: 'Draft' | 'Ready';
+  inactive?: boolean;
   draftStep?: 1 | 2 | 3 | 4;
   tests: LibraryBatteryTestItem[];
   variants: LibraryBatteryVariant[];
   overallRanking: {
     enabled: boolean;
     weights: Record<string, number>; // testId -> % weight summing to 100
+    measureByTest?: Record<string, string>; // testId -> 'main' | 'left' | 'right' | extraMeasureId
   };
   createdById: string;
   createdByName: string;
@@ -947,8 +959,11 @@ export type BenchmarkState = 'Draft' | 'In review' | 'Approved';
 
 export interface BenchmarkBand {
   label: string;
+  order?: number; // 1 = lowest level
   min?: number;
   max?: number;
+  minInclusive?: boolean; // default true
+  maxInclusive?: boolean; // default true
 }
 
 export interface BenchmarkRow {
@@ -960,6 +975,7 @@ export interface BenchmarkRow {
   ageMax: number;
   weightClass?: string;
   level?: string;
+  cutoffDirection?: 'At least' | 'At most';
   cutoffValue?: number;
   targetMin?: number;
   targetMax?: number;
@@ -979,6 +995,9 @@ export interface LibraryBenchmark {
   isMain: boolean;
   hiddenFromAthletes: boolean;
   effectiveFrom?: string; // YYYY-MM-DD
+  effectiveTo?: string; // YYYY-MM-DD
+  purpose?: string;
+  ageRule?: string;
   draftStep?: 1 | 2 | 3 | 4;
   rows: BenchmarkRow[];
   createdById: string;

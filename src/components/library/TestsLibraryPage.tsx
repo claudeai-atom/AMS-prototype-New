@@ -1,11 +1,13 @@
-import { Copy, Play, Plus } from 'lucide-react';
+import { Copy, ExternalLink, Play, Plus, Target } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import {
   canCreateLibraryAssets,
   canEditTest,
   canManageLibrarySettings,
   canValidateTest,
+  getTestReadyBlockers,
 } from '../../lib/libraryRules';
+import { isStaffRole } from '../../lib/privacy';
 import { showActionToast, showErrorToast } from '../../lib/toast';
 import { cn } from '../../lib/utils';
 import { useAmsStore } from '../../store/useAmsStore';
@@ -51,10 +53,18 @@ function renderTestStateBadge(t: LibraryTest) {
   return <StatusChip label="Draft" tone="amber" />;
 }
 
+function getStepForTestField(field: string): number {
+  if (['test-name', 'test-type', 'test-quality'].includes(field)) return 1;
+  if (['test-instructions', 'test-age-min'].includes(field)) return 3;
+  if (['test-validate', 'test-enabled'].includes(field)) return 4;
+  return 2;
+}
+
 export function TestsLibraryPage() {
   const {
     activeRole,
     activeUserId,
+    users,
     libraryTests,
     librarySettings,
     libraryReturnTarget,
@@ -63,13 +73,17 @@ export function TestsLibraryPage() {
     setLibraryRouteFilters,
     setLibraryBuilderContext,
     setNav,
+    openBenchmarkBuilderForTest,
     copyLibraryTest,
+    saveTestDraft,
+    saveValidatedTestEdit,
     validateLibraryTest,
     markTestReady,
     createNewTestVersion,
   } = useAmsStore();
 
   const [selectedTestId, setSelectedTestId] = useState<string | null>(null);
+  const [builderFocusField, setBuilderFocusField] = useState<string | undefined>(undefined);
   const [versionModalOpen, setVersionModalOpen] = useState(false);
   const [versionComparable, setVersionComparable] = useState(true);
 
@@ -84,7 +98,14 @@ export function TestsLibraryPage() {
       <TestBuilderPage
         editingId={libraryBuilderContext.editingId}
         initialStep={libraryBuilderContext.step ?? 1}
-        onClose={() => setLibraryBuilderContext({ mode: 'none' })}
+        focusField={builderFocusField}
+        onClose={(openDetailTestId) => {
+          setBuilderFocusField(undefined);
+          setLibraryBuilderContext({ mode: 'none' });
+          if (openDetailTestId) {
+            setSelectedTestId(openDetailTestId);
+          }
+        }}
       />
     );
   }
@@ -130,7 +151,7 @@ export function TestsLibraryPage() {
       if (
         libraryRouteFilters.testsSport !== 'ALL' &&
         t.sports.length > 0 &&
-        !t.sports.includes(libraryRouteFilters.testsSport as typeof ROSTER_SPORTS[number])
+        !t.sports.includes(libraryRouteFilters.testsSport as (typeof ROSTER_SPORTS)[number])
       ) {
         return false;
       }
@@ -192,6 +213,13 @@ export function TestsLibraryPage() {
   const selectedTypicalError = selectedTest
     ? librarySettings.typicalErrors[selectedTest.id]
     : undefined;
+  const selectedBlockers = selectedTest
+    ? getTestReadyBlockers(selectedTest, libraryTests)
+    : [];
+  const staffCandidates = useMemo(
+    () => users.filter((u) => u.roles.some((r) => isStaffRole(r))),
+    [users]
+  );
 
   const handleCopy = (src: LibraryTest) => {
     const res = copyLibraryTest(src.id);
@@ -201,7 +229,14 @@ export function TestsLibraryPage() {
     }
     setSelectedTestId(null);
     showActionToast(`Copied "${src.name}" as Draft`);
+    setBuilderFocusField(undefined);
     setLibraryBuilderContext({ mode: 'test-edit', editingId: res.testId, step: 1 });
+  };
+
+  const getCopyActionLabel = (t: LibraryTest) => {
+    if (t.isTemplate) return 'Use template';
+    if (t.origin === 'Built-in') return 'Copy';
+    return 'Copy existing';
   };
 
   const columns: DataTableColumn<LibraryTest>[] = [
@@ -211,7 +246,10 @@ export function TestsLibraryPage() {
       sortValue: (t) => t.name,
       render: (t) => (
         <div>
-          <div className="font-medium text-slate-900 dark:text-slate-100">{t.name}</div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-medium text-slate-900 dark:text-slate-100">{t.name}</span>
+            {t.sourceLabel && <StatusChip label={t.sourceLabel} tone="indigo" />}
+          </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400">{t.quality}</div>
         </div>
       ),
@@ -246,7 +284,14 @@ export function TestsLibraryPage() {
       align: 'right',
       numeric: true,
       sortValue: (t) => t.attempts,
-      render: (t) => t.attempts,
+      render: (t) => (
+        <span className="inline-flex items-center gap-1.5">
+          <span>{t.attempts}</span>
+          {t.systemDefaultAttemptsRule && (
+            <StatusChip label="System default" tone="neutral" />
+          )}
+        </span>
+      ),
     },
     {
       key: 'sports',
@@ -282,13 +327,14 @@ export function TestsLibraryPage() {
               size="sm"
               variant="outline"
               className="h-7 text-[11px]"
-              onClick={() =>
+              onClick={() => {
+                setBuilderFocusField(undefined);
                 setLibraryBuilderContext({
                   mode: 'test-edit',
                   editingId: t.id,
                   step: t.draftStep ?? 1,
-                })
-              }
+                });
+              }}
             >
               <Play className="h-3 w-3" />
               <span>Continue: step {t.draftStep ?? 1} of 5</span>
@@ -303,7 +349,7 @@ export function TestsLibraryPage() {
               onClick={() => handleCopy(t)}
             >
               <Copy className="h-3 w-3" />
-              <span>Copy existing</span>
+              <span>{getCopyActionLabel(t)}</span>
             </Button>
           )}
         </div>
@@ -346,9 +392,9 @@ export function TestsLibraryPage() {
         title="Tests"
         subtitle={
           tab === 'Templates'
-            ? 'Templates are starting drafts labelled "Template, not validated". Copy one, complete it, and validate before marking Ready.'
+            ? 'Templates are starting drafts labelled "Template, not validated". Use template to copy one, complete it, and validate before marking Ready.'
             : tab === 'Built-in'
-            ? 'Built-in tests with instructions marked "Content not yet written". Copy existing to customize for your squads.'
+            ? 'Built-in Fit India catalog with method summaries. Method summary only. Full instructions and safety note: Content not yet written.'
             : 'Manage your centre’s validated and draft tests (Demo data).'
         }
         backLabel={libraryReturnTarget?.label}
@@ -359,7 +405,10 @@ export function TestsLibraryPage() {
           canCreate && (
             <Button
               size="sm"
-              onClick={() => setLibraryBuilderContext({ mode: 'test-create', step: 1 })}
+              onClick={() => {
+                setBuilderFocusField(undefined);
+                setLibraryBuilderContext({ mode: 'test-create', step: 1 });
+              }}
             >
               <Plus className="h-3.5 w-3.5" />
               <span>Create test</span>
@@ -475,7 +524,7 @@ export function TestsLibraryPage() {
         onRowClick={(t) => setSelectedTestId(t.id)}
         renderPhoneCard={(t) => ({
           title: t.name,
-          subtitle: `${t.type} · ${t.domain}`,
+          subtitle: `${t.sourceLabel ? `${t.sourceLabel} · ` : ''}${t.type} · ${t.domain}`,
           badge: renderTestStateBadge(t),
           facts: [
             { label: 'Quality', value: t.quality },
@@ -486,7 +535,10 @@ export function TestsLibraryPage() {
                   ? `${t.ratingConfig?.levels ?? 5} levels`
                   : `${t.unit} (${t.direction})`,
             },
-            { label: 'Attempts', value: `${t.attempts} (${t.countingRule})` },
+            {
+              label: 'Attempts',
+              value: `${t.attempts} (${t.countingRule === 'Average' ? 'Mean' : t.countingRule})`,
+            },
             {
               label: 'Sports',
               value: t.sports.length > 0 ? t.sports.join(', ') : 'All sports',
@@ -506,7 +558,10 @@ export function TestsLibraryPage() {
               ctaLabel={canCreate ? 'Create test' : undefined}
               onCta={
                 canCreate
-                  ? () => setLibraryBuilderContext({ mode: 'test-create', step: 1 })
+                  ? () => {
+                      setBuilderFocusField(undefined);
+                      setLibraryBuilderContext({ mode: 'test-create', step: 1 });
+                    }
                   : undefined
               }
             />
@@ -543,7 +598,23 @@ export function TestsLibraryPage() {
                   onClick={() => handleCopy(selectedTest)}
                 >
                   <Copy className="h-3.5 w-3.5" />
-                  <span>Copy existing</span>
+                  <span>{getCopyActionLabel(selectedTest)}</span>
+                </Button>
+              )}
+
+              {canCreate && !selectedTest.isTemplate && selectedTest.enabled && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    const id = selectedTest.id;
+                    setSelectedTestId(null);
+                    openBenchmarkBuilderForTest(id);
+                  }}
+                >
+                  <Target className="h-3.5 w-3.5" />
+                  <span>Add benchmark</span>
                 </Button>
               )}
 
@@ -558,6 +629,7 @@ export function TestsLibraryPage() {
                       const id = selectedTest.id;
                       const st = selectedTest.draftStep ?? 1;
                       setSelectedTestId(null);
+                      setBuilderFocusField(undefined);
                       setLibraryBuilderContext({
                         mode: 'test-edit',
                         editingId: id,
@@ -583,7 +655,12 @@ export function TestsLibraryPage() {
                         showErrorToast(res.error ?? 'Could not validate test');
                         return;
                       }
-                      showActionToast('Test validated');
+                      const updated = useAmsStore
+                        .getState()
+                        .libraryTests.find((t) => t.id === selectedTest.id);
+                      showActionToast(
+                        updated?.selfValidated ? 'Validated by creator' : 'Test validated'
+                      );
                     }}
                   >
                     Validate
@@ -631,6 +708,9 @@ export function TestsLibraryPage() {
             <div className="flex flex-wrap items-center gap-2">
               {renderTestStateBadge(selectedTest)}
               <StatusChip label={`v${selectedTest.version}`} tone="neutral" />
+              {selectedTest.sourceLabel && (
+                <StatusChip label={`Source: ${selectedTest.sourceLabel}`} tone="indigo" />
+              )}
               {selectedTest.hasResults && (
                 <StatusChip label="Has recorded results (key settings locked)" tone="indigo" />
               )}
@@ -638,10 +718,56 @@ export function TestsLibraryPage() {
 
             {selectedTest.isTemplate && (
               <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
-                <strong>Template, not validated.</strong> Copy this template, complete instructions
+                <strong>Template, not validated.</strong> Use template to copy, complete instructions
                 and measures, validate it, and mark it Ready before using it in a battery or round.
               </div>
             )}
+
+            {selectedTest.origin === 'Built-in' && (
+              <div className="rounded-lg border border-indigo-200 bg-indigo-50/70 p-3 text-indigo-950 space-y-1.5 dark:border-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-200">
+                <div className="font-semibold">
+                  Method summary only. Full instructions and safety note: Content not yet written.
+                </div>
+                {selectedTest.methodBrief && (
+                  <div className="text-[11px]">{selectedTest.methodBrief}</div>
+                )}
+              </div>
+            )}
+
+            {!selectedTest.isTemplate &&
+              selectedTest.origin === 'Custom' &&
+              selectedTest.state !== 'Ready' &&
+              selectedBlockers.length > 0 && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50/80 p-3 space-y-2 dark:border-amber-800 dark:bg-amber-950/40">
+                  <div className="font-semibold text-amber-950 dark:text-amber-200">
+                    Before Mark Ready ({selectedBlockers.length})
+                  </div>
+                  <ul className="space-y-1">
+                    {selectedBlockers.map((err, i) => (
+                      <li key={`${err.field}-${i}`}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const targetStep = getStepForTestField(err.field);
+                            const id = selectedTest.id;
+                            setSelectedTestId(null);
+                            setBuilderFocusField(err.field);
+                            setLibraryBuilderContext({
+                              mode: 'test-edit',
+                              editingId: id,
+                              step: targetStep,
+                            });
+                          }}
+                          className="inline-flex items-center gap-1.5 text-left text-amber-900 underline decoration-amber-400 underline-offset-2 hover:text-amber-700 dark:text-amber-200 cursor-pointer"
+                        >
+                          <ExternalLink className="h-3 w-3 shrink-0" />
+                          <span>{err.message}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
 
             <dl className="grid grid-cols-2 gap-3 rounded-xl border border-slate-200 p-3.5 dark:border-slate-800">
               <div>
@@ -657,10 +783,16 @@ export function TestsLibraryPage() {
                 </dd>
               </div>
               <div>
-                <dt className="text-slate-500">Attempts &amp; Rule</dt>
+                <dt className="text-slate-500 flex items-center gap-1.5">
+                  <span>Attempts &amp; Rule</span>
+                  {selectedTest.systemDefaultAttemptsRule && (
+                    <StatusChip label="System default" tone="neutral" />
+                  )}
+                </dt>
                 <dd className="font-medium tabular-nums">
-                  {selectedTest.attempts} · {selectedTest.countingRule} · {selectedTest.decimals}{' '}
-                  decimals
+                  {selectedTest.attempts} ·{' '}
+                  {selectedTest.countingRule === 'Average' ? 'Mean' : selectedTest.countingRule} ·{' '}
+                  {selectedTest.decimals} decimals
                 </dd>
               </div>
               <div>
@@ -720,6 +852,85 @@ export function TestsLibraryPage() {
               </p>
             </div>
 
+            {selectedTest.origin === 'Custom' &&
+              !selectedTest.isTemplate &&
+              canEditTest(selectedTest, activeUserId, activeRole) && (
+                <div className="rounded-xl border border-slate-200 p-3.5 space-y-3 dark:border-slate-800">
+                  <div className="font-semibold text-slate-900 dark:text-slate-100">
+                    Collaborators &amp; Validator
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-medium text-slate-500">
+                      Collaborators (optional)
+                    </div>
+                    <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                      {staffCandidates
+                        .filter((u) => u.id !== selectedTest.createdById)
+                        .map((u) => {
+                          const checked = selectedTest.collaboratorIds.includes(u.id);
+                          return (
+                            <label
+                              key={u.id}
+                              className="flex items-center gap-2 rounded-lg border border-slate-200 px-2.5 py-1.5 cursor-pointer dark:border-slate-700"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => {
+                                  const nextCollabs = checked
+                                    ? selectedTest.collaboratorIds.filter((id) => id !== u.id)
+                                    : [...selectedTest.collaboratorIds, u.id];
+                                  if (selectedTest.state === 'Draft') {
+                                    saveTestDraft(
+                                      { collaboratorIds: nextCollabs },
+                                      selectedTest.id,
+                                      selectedTest.draftStep ?? 1
+                                    );
+                                  } else {
+                                    saveValidatedTestEdit(selectedTest.id, {
+                                      collaboratorIds: nextCollabs,
+                                    });
+                                  }
+                                }}
+                              />
+                              <span className="truncate">{u.name}</span>
+                            </label>
+                          );
+                        })}
+                    </div>
+                  </div>
+                  {selectedTest.state === 'Draft' && (
+                    <div className="space-y-1.5">
+                      <label htmlFor="detail-validator-select" className="text-[11px] font-medium text-slate-500">
+                        Choose validator
+                      </label>
+                      <select
+                        id="detail-validator-select"
+                        value={selectedTest.validatorId ?? ''}
+                        onChange={(e) => {
+                          const nextVal = e.target.value || undefined;
+                          saveTestDraft(
+                            { validatorId: nextVal },
+                            selectedTest.id,
+                            selectedTest.draftStep ?? 4
+                          );
+                          showActionToast('Validator updated');
+                        }}
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 dark:border-slate-700 dark:bg-slate-800"
+                      >
+                        <option value="">Any authorised validator (incl. self-validation)</option>
+                        {staffCandidates.map((u) => (
+                          <option key={u.id} value={u.id}>
+                            {u.name} ({u.roles.join(', ')})
+                            {u.id === selectedTest.createdById ? ' — Creator (Self)' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+              )}
+
             {selectedTest.ratingConfig && (
               <div className="space-y-2">
                 <div className="font-semibold text-slate-900 dark:text-slate-100">
@@ -756,7 +967,8 @@ export function TestsLibraryPage() {
                   </span>
                 ))}
                 <span className="ml-auto font-mono text-[11px] text-indigo-700 dark:text-indigo-300">
-                  {selectedTest.countingRule} ({selectedTest.unit})
+                  {selectedTest.countingRule === 'Average' ? 'Mean' : selectedTest.countingRule} (
+                  {selectedTest.unit})
                 </span>
               </div>
             </div>
@@ -807,9 +1019,11 @@ export function TestsLibraryPage() {
           }
           setSelectedTestId(null);
           showActionToast('New version created as Draft');
+          setBuilderFocusField(undefined);
           setLibraryBuilderContext({ mode: 'test-edit', editingId: res.testId, step: 2 });
         }}
       />
     </div>
   );
 }
+

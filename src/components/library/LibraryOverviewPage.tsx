@@ -188,6 +188,13 @@ export function LibraryOverviewPage() {
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <WhatsThisPopover term="testing-round" inlineLabel="About stages & rounds" />
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => openLibrarySection('library-rankings')}
+            >
+              Rankings
+            </Button>
             {canCreate && (
               <Button
                 size="sm"

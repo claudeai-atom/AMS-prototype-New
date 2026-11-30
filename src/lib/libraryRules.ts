@@ -42,11 +42,7 @@ export function canCreateLibraryAssets(role: Role): boolean {
     role === 'Coach' ||
     role === 'S&C Coach' ||
     role === 'Performance Analyst' ||
-    role === 'Biomechanist' ||
-    role === 'Nutritionist' ||
-    role === 'Medic' ||
-    role === 'Physiotherapist' ||
-    role === 'Psychologist'
+    role === 'Biomechanist'
   );
 }
 
@@ -58,7 +54,7 @@ export function canManageLibrarySettings(role: Role): boolean {
   return role === 'Admin';
 }
 
-// Stage 2 & 3 permission helpers (defined early so access rules are consistent)
+// Stage 2 & 3 permission helpers
 export function canManageRounds(role: Role): boolean {
   return role !== 'Athlete';
 }
@@ -111,7 +107,7 @@ export function canValidateTest(test: LibraryTest, userId: string, role: Role): 
   if (!test.enabled) return false;
   if (role === 'Admin') return true;
   if (test.validatorId) {
-    return test.validatorId === userId || test.createdById === userId;
+    return test.validatorId === userId;
   }
   return canCreateLibraryAssets(role);
 }
@@ -155,7 +151,7 @@ export const TEST_TYPE_DEFAULTS: Record<LibraryTestType, TestTypeDefaults> = {
     direction: 'Higher is better',
     decimals: 0,
     attempts: 1,
-    countingRule: 'Best',
+    countingRule: 'Last',
     domain: 'Endurance',
   },
   Load: {
@@ -171,7 +167,7 @@ export const TEST_TYPE_DEFAULTS: Record<LibraryTestType, TestTypeDefaults> = {
     direction: 'Higher is better',
     decimals: 1,
     attempts: 1,
-    countingRule: 'Last',
+    countingRule: 'Best',
     domain: 'Sport-specific skill',
   },
   Rating: {
@@ -183,11 +179,11 @@ export const TEST_TYPE_DEFAULTS: Record<LibraryTestType, TestTypeDefaults> = {
     domain: 'Sport-specific skill',
   },
   'Body measure': {
-    unit: 'mm',
+    unit: 'cm',
     direction: 'No direction',
     decimals: 1,
-    attempts: 2,
-    countingRule: 'Average',
+    attempts: 1,
+    countingRule: 'Last',
     domain: 'Body composition',
   },
 };
@@ -202,7 +198,8 @@ export const WHATS_THIS_GLOSSARY: Record<
   | 'comparable'
   | 'main-vs-reference'
   | 'baseline'
-  | 'testing-round',
+  | 'testing-round'
+  | 'overall-ranking',
   { title: string; body: string }
 > = {
   'typical-error': {
@@ -228,6 +225,10 @@ export const WHATS_THIS_GLOSSARY: Record<
   'testing-round': {
     title: 'Testing round',
     body: 'A scheduled group or individual testing event where staff record results against Ready tests or batteries (coming in Stage 2).',
+  },
+  'overall-ranking': {
+    title: 'Overall rankings',
+    body: 'Session-only standings across a cohort (minimum 5 athletes with published results in the last 12 months). Battery rankings combine weighted counted measures when Admin unusual-result limits are set.',
   },
 };
 
@@ -370,6 +371,14 @@ export function validateTestDraft(
     }
   }
 
+  if ((draft.extraMeasures ?? []).length >= 1 && !(draft.mainMeasureName ?? '').trim()) {
+    errors.push({
+      field: 'test-main-measure',
+      label: 'Main measure name',
+      message: 'Main measure name is required when 2 or more measures are present.',
+    });
+  }
+
   for (let i = 0; i < (draft.extraMeasures ?? []).length; i++) {
     const em = draft.extraMeasures![i];
     if (!em.name.trim() || !em.unit.trim()) {
@@ -389,6 +398,47 @@ export function validateTestDraft(
   }
 
   return errors;
+}
+
+export function getTestReadyBlockers(
+  test: LibraryTest,
+  existingTests: LibraryTest[]
+): FieldValidationError[] {
+  const blockers = validateTestDraft(test, existingTests, test.id);
+  if (!test.instructions.trim()) {
+    blockers.push({
+      field: 'test-instructions',
+      label: 'Instructions',
+      message: 'Instructions are required before marking Ready.',
+    });
+  }
+  if (test.state === 'Draft') {
+    blockers.push({
+      field: 'test-validate',
+      label: 'Validation',
+      message: test.validatorId
+        ? 'Assigned validator must press Validate before marking Ready.'
+        : 'Choose a validator and press Validate before marking Ready.',
+    });
+  }
+  if (!test.enabled) {
+    blockers.push({
+      field: 'test-enabled',
+      label: 'Test status',
+      message: 'Test is disabled and cannot be marked Ready.',
+    });
+  }
+  return blockers;
+}
+
+export function canTestCountInBatteryRanking(
+  test: LibraryTest | undefined
+): { ok: boolean; reason?: string } {
+  if (!test) return { ok: false, reason: 'Test not found.' };
+  if (test.type === 'Rating') return { ok: false, reason: 'Rating tests cannot count in overall ranking.' };
+  if (test.type === 'Body measure') return { ok: false, reason: 'Body measures cannot count in overall ranking.' };
+  if (test.direction === 'No direction') return { ok: false, reason: 'Measures with no direction cannot count in overall ranking.' };
+  return { ok: true };
 }
 
 export function validateBatteryDraft(
@@ -481,11 +531,12 @@ export function validateBatteryDraft(
       .map((i) => allTests.find((t) => t.id === i.testId))
       .filter((t): t is LibraryTest => Boolean(t));
 
-    if (includedTests.length < 2) {
+    const countedTests = includedTests.filter((t) => Number(weights[t.id] ?? 0) > 0);
+    if (countedTests.length < 2) {
       errors.push({
         field: 'battery-ranking',
         label: 'Overall ranking',
-        message: 'Overall ranking requires at least 2 tests in the battery.',
+        message: 'Overall ranking requires at least 2 counted tests with positive weight.',
       });
     }
 
@@ -493,19 +544,22 @@ export function validateBatteryDraft(
     for (const t of includedTests) {
       const w = Number(weights[t.id] ?? 0);
       totalWeight += w;
-      if (t.type === 'Rating' || t.type === 'Body measure') {
-        errors.push({
-          field: 'battery-ranking',
-          label: 'Overall ranking test type',
-          message: `"${t.name}" (${t.type}) cannot be included in overall ranking.`,
-        });
-      }
-      if (!settings.unusualLimits[t.id]) {
-        errors.push({
-          field: 'battery-ranking',
-          label: 'Unusual-result limit required',
-          message: `"${t.name}" needs an Admin unusual-result limit before it can be included in overall ranking.`,
-        });
+      if (w > 0) {
+        const eligible = canTestCountInBatteryRanking(t);
+        if (!eligible.ok) {
+          errors.push({
+            field: 'battery-ranking',
+            label: 'Overall ranking test type',
+            message: `"${t.name}": ${eligible.reason}`,
+          });
+        }
+        if (!settings.unusualLimits[t.id]) {
+          errors.push({
+            field: 'battery-ranking',
+            label: 'Unusual-result limit required',
+            message: `"${t.name}" needs an Admin unusual-result limit before it can count in overall ranking.`,
+          });
+        }
       }
     }
 
@@ -513,7 +567,7 @@ export function validateBatteryDraft(
       errors.push({
         field: 'battery-ranking',
         label: 'Ranking weights',
-        message: `Overall ranking weights must total 100% (currently ${totalWeight}%).`,
+        message: `Overall ranking weights must total 100% (currently ${Number(totalWeight.toFixed(1))}%).`,
       });
     }
   }
@@ -521,11 +575,19 @@ export function validateBatteryDraft(
   return errors;
 }
 
+export function getAllowedBenchmarkForms(test?: LibraryTest): BenchmarkForm[] {
+  if (!test) return ['Bands', 'Cut-off', 'Target range'];
+  if (test.type === 'Rating') return ['Cut-off', 'Bands'];
+  if (test.type === 'Body measure') return ['Bands', 'Target range'];
+  return ['Bands', 'Cut-off', 'Target range'];
+}
+
 export function validateBenchmarkDraft(
   draft: Partial<LibraryBenchmark>,
   existingBenchmarks: LibraryBenchmark[],
   todayDate: string,
-  editingId?: string
+  editingId?: string,
+  selectedTest?: LibraryTest
 ): { errors: FieldValidationError[]; warnings: string[] } {
   const errors: FieldValidationError[] = [];
   const warnings: string[] = [];
@@ -534,7 +596,7 @@ export function validateBenchmarkDraft(
     errors.push({
       field: 'benchmark-source',
       label: 'Source',
-      message: 'Benchmark source is required before continuing or submitting.',
+      message: 'Benchmark source is required before continuing or sending for approval.',
     });
   }
 
@@ -563,6 +625,25 @@ export function validateBenchmarkDraft(
       field: 'benchmark-test',
       label: 'Test',
       message: 'Select a test for this benchmark.',
+    });
+  }
+
+  if (selectedTest && draft.form) {
+    const allowedForms = getAllowedBenchmarkForms(selectedTest);
+    if (!allowedForms.includes(draft.form)) {
+      errors.push({
+        field: 'benchmark-form',
+        label: 'Benchmark form',
+        message: `${selectedTest.type} tests only support ${allowedForms.join(' or ')}.`,
+      });
+    }
+  }
+
+  if (draft.effectiveFrom && draft.effectiveTo && draft.effectiveFrom > draft.effectiveTo) {
+    errors.push({
+      field: 'benchmark-effective-to',
+      label: 'End date',
+      message: 'Effective end date must be on or after the start date.',
     });
   }
 
@@ -620,7 +701,10 @@ export function validateBenchmarkDraft(
           message: `Row ${rowNum}: define at least 2 bands.`,
         });
       } else {
+        const ordersSeen = new Set<number>();
+        let prevOrder = 0;
         bands.forEach((b, bIdx) => {
+          const order = b.order ?? bIdx + 1;
           if (!b.label.trim()) {
             errors.push({
               field: `benchmark-row-${idx}`,
@@ -629,6 +713,31 @@ export function validateBenchmarkDraft(
               message: `Row ${rowNum}: band ${bIdx + 1} needs a label.`,
             });
           }
+          if (!Number.isInteger(order) || order < 1) {
+            errors.push({
+              field: `benchmark-row-${idx}`,
+              label: `Row ${rowNum}`,
+              rowIndex: idx,
+              message: `Row ${rowNum}: band "${b.label || bIdx + 1}" order must be a whole number starting at 1.`,
+            });
+          } else if (ordersSeen.has(order)) {
+            errors.push({
+              field: `benchmark-row-${idx}`,
+              label: `Row ${rowNum}`,
+              rowIndex: idx,
+              message: `Row ${rowNum}: duplicate band order ${order}. Orders must be unique (1 is lowest level).`,
+            });
+          } else if (order < prevOrder) {
+            errors.push({
+              field: `benchmark-row-${idx}`,
+              label: `Row ${rowNum}`,
+              rowIndex: idx,
+              message: `Row ${rowNum}: band "${b.label || bIdx + 1}" order (${order}) is out of sequence (1 is lowest level).`,
+            });
+          }
+          ordersSeen.add(order);
+          prevOrder = Math.max(prevOrder, order);
+
           if (b.min !== undefined && b.max !== undefined && b.min > b.max) {
             errors.push({
               field: `benchmark-row-${idx}`,
@@ -638,10 +747,14 @@ export function validateBenchmarkDraft(
             });
           }
         });
-        // Check adjacent bands for value gaps or overlaps when finite min/max are given
-        for (let bIdx = 0; bIdx < bands.length - 1; bIdx++) {
-          const cur = bands[bIdx];
-          const nxt = bands[bIdx + 1];
+
+        // Sort numerically by min ascending to detect overlaps, shared edges, and gaps
+        const numericSorted = [...bands]
+          .filter((b) => b.min !== undefined || b.max !== undefined)
+          .sort((a, b) => (a.min ?? -Infinity) - (b.min ?? -Infinity));
+        for (let bIdx = 0; bIdx < numericSorted.length - 1; bIdx++) {
+          const cur = numericSorted[bIdx];
+          const nxt = numericSorted[bIdx + 1];
           if (cur.max !== undefined && nxt.min !== undefined) {
             if (cur.max > nxt.min) {
               errors.push({
@@ -650,7 +763,18 @@ export function validateBenchmarkDraft(
                 rowIndex: idx,
                 message: `Row ${rowNum}: band "${cur.label}" max (${cur.max}) overlaps band "${nxt.label}" min (${nxt.min}).`,
               });
-            } else if (Number((nxt.min - cur.max).toFixed(3)) > 0.1) {
+            } else if (
+              cur.max === nxt.min &&
+              cur.maxInclusive !== false &&
+              nxt.minInclusive !== false
+            ) {
+              errors.push({
+                field: `benchmark-row-${idx}`,
+                label: `Row ${rowNum}`,
+                rowIndex: idx,
+                message: `Row ${rowNum}: bands "${cur.label}" and "${nxt.label}" share inclusive boundary ${cur.max}. Exclude one edge or separate ranges.`,
+              });
+            } else if (Number((nxt.min - cur.max).toFixed(3)) > 0.11) {
               errors.push({
                 field: `benchmark-row-${idx}`,
                 label: `Row ${rowNum}`,
@@ -664,7 +788,7 @@ export function validateBenchmarkDraft(
     }
   });
 
-  // Cross-row age gap, overlap, and shared-edge detection within same (sport, event, gender, weightClass, level)
+  // Cross-row age gap, overlap, duplicate group, and shared-edge detection
   const bucketMap = new Map<string, Array<{ row: BenchmarkRow; idx: number }>>();
   rows.forEach((row, idx) => {
     const key = [
@@ -685,7 +809,14 @@ export function validateBenchmarkDraft(
     for (let i = 0; i < sorted.length - 1; i++) {
       const a = sorted[i];
       const b = sorted[i + 1];
-      if (b.row.ageMin === a.row.ageMax) {
+      if (a.row.ageMin === b.row.ageMin && a.row.ageMax === b.row.ageMax) {
+        errors.push({
+          field: `benchmark-row-${b.idx}`,
+          label: `Row ${b.idx + 1}`,
+          rowIndex: b.idx,
+          message: `Row ${b.idx + 1} is a duplicate athlete group matching Row ${a.idx + 1} (${b.row.sport}, ${b.row.gender}, ages ${b.row.ageMin}–${b.row.ageMax}).`,
+        });
+      } else if (b.row.ageMin === a.row.ageMax) {
         errors.push({
           field: `benchmark-row-${b.idx}`,
           label: `Row ${b.idx + 1}`,
@@ -1142,6 +1273,15 @@ export function pickCountedNumber(
     raw = values[values.length - 1];
   } else if (rule === 'Average') {
     raw = values.reduce((a, b) => a + b, 0) / values.length;
+  } else if (rule === 'Sum') {
+    raw = values.reduce((a, b) => a + b, 0);
+  } else if (rule === 'Median') {
+    const sorted = [...values].sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    raw =
+      sorted.length % 2 === 0
+        ? (sorted[mid - 1] + sorted[mid]) / 2
+        : sorted[mid];
   } else {
     // Best
     raw = direction === 'Lower is better' ? Math.min(...values) : Math.max(...values);
@@ -1272,10 +1412,10 @@ export function computeBodyMassSnapshot(params: {
     libraryTests
       .filter(
         (t) =>
-          t.id === 'bi-bmi' ||
-          t.id === 'test-org-bodymass' ||
-          t.name.toLowerCase().includes('body mass') ||
-          (t.type === 'Body measure' && t.unit === 'kg')
+          (t.id === 'bi-mass' ||
+            t.id === 'test-org-bodymass' ||
+            t.name.toLowerCase().includes('body mass')) &&
+          t.unit === 'kg'
       )
       .map((t) => t.id)
   );
@@ -1306,7 +1446,6 @@ export function computeBodyMassSnapshot(params: {
     return { kg: null, note: 'Cannot calculate' };
   }
   const latest = candidates[0].r;
-  // For bi-bmi if unit is kg/m2, only treat kg tests as mass, otherwise use finalValue
   const bmTest = libraryTests.find((t) => t.id === latest.testId);
   if (bmTest && bmTest.unit !== 'kg' && latest.extraMeasureValues?.mass !== undefined) {
     return {
@@ -1337,29 +1476,40 @@ export function getDefaultBenchmarkForTest(
   return approved.find((b) => b.isMain) ?? approved[0];
 }
 
-export function evaluateResultAgainstBenchmark(params: {
+export function benchmarkRowMatchesProfile(
+  row: BenchmarkRow,
+  profile: { sport: RosterSport; gender: 'Male' | 'Female'; age: number; weightClass?: string; event?: string }
+): boolean {
+  const sportOk = row.sport === 'All sports' || row.sport === profile.sport;
+  const genderOk = row.gender === 'Any' || row.gender === profile.gender;
+  const ageOk = profile.age >= row.ageMin && profile.age <= row.ageMax;
+  const weightOk =
+    !row.weightClass ||
+    (profile.weightClass && profile.weightClass.toLowerCase() === row.weightClass.toLowerCase());
+  const eventOk =
+    !row.event ||
+    (profile.event && profile.event.toLowerCase().includes(row.event.toLowerCase()));
+  return Boolean(sportOk && genderOk && ageOk && weightOk && eventOk);
+}
+
+export function evaluateSampleAgainstBenchmark(params: {
   finalValue: number | undefined;
-  athlete: Athlete;
   sport: RosterSport;
-  benchmark?: LibraryBenchmark;
+  gender: 'Male' | 'Female';
+  age: number;
+  weightClass?: string;
+  event?: string;
+  benchmark?: Pick<LibraryBenchmark, 'id' | 'form' | 'cutoffDirection' | 'rows'>;
   test?: LibraryTest;
-}): { level: string; benchmarkIdUsed?: string } {
-  const { finalValue, athlete, sport, benchmark, test } = params;
+}): { level: string; matchedRow?: BenchmarkRow; bandIndex?: number; bandCount?: number; benchmarkIdUsed?: string } {
+  const { finalValue, sport, gender, age, weightClass, event, benchmark, test } = params;
   if (finalValue === undefined || !Number.isFinite(finalValue) || !benchmark) {
     return { level: 'No benchmark', benchmarkIdUsed: benchmark?.id };
   }
 
-  const athDetail = athlete.sportDetails?.find((d) => d.sport === sport);
-  const matchingRow = benchmark.rows.find((row) => {
-    const sportOk = row.sport === 'All sports' || row.sport === sport;
-    const genderOk = row.gender === 'Any' || row.gender === athlete.gender;
-    const ageOk = athlete.age >= row.ageMin && athlete.age <= row.ageMax;
-    const weightOk =
-      !row.weightClass ||
-      (athDetail?.weightClass &&
-        athDetail.weightClass.toLowerCase() === row.weightClass.toLowerCase());
-    return sportOk && genderOk && ageOk && weightOk;
-  });
+  const matchingRow = benchmark.rows.find((row) =>
+    benchmarkRowMatchesProfile(row, { sport, gender, age, weightClass, event })
+  );
 
   if (!matchingRow) {
     return { level: 'No matching row', benchmarkIdUsed: benchmark.id };
@@ -1367,6 +1517,7 @@ export function evaluateResultAgainstBenchmark(params: {
 
   if (benchmark.form === 'Cut-off' && matchingRow.cutoffValue !== undefined) {
     const dir =
+      matchingRow.cutoffDirection ??
       benchmark.cutoffDirection ??
       (test?.direction === 'Lower is better' ? 'At most' : 'At least');
     const met =
@@ -1379,6 +1530,7 @@ export function evaluateResultAgainstBenchmark(params: {
           ? `Met (${matchingRow.level})`
           : 'Met cut-off'
         : 'Below cut-off',
+      matchedRow: matchingRow,
       benchmarkIdUsed: benchmark.id,
     };
   }
@@ -1391,23 +1543,57 @@ export function evaluateResultAgainstBenchmark(params: {
     const inRange = finalValue >= matchingRow.targetMin && finalValue <= matchingRow.targetMax;
     return {
       level: inRange ? 'In target range' : finalValue < matchingRow.targetMin ? 'Below range' : 'Above range',
+      matchedRow: matchingRow,
       benchmarkIdUsed: benchmark.id,
     };
   }
 
   if (benchmark.form === 'Bands' && matchingRow.bands && matchingRow.bands.length > 0) {
-    const hit = matchingRow.bands.find((b) => {
-      const minOk = b.min === undefined || finalValue >= b.min;
-      const maxOk = b.max === undefined || finalValue <= b.max;
+    const orderedBands = [...matchingRow.bands].sort(
+      (a, b) => (a.order ?? 99) - (b.order ?? 99)
+    );
+    const hitIdx = orderedBands.findIndex((b) => {
+      const minOk =
+        b.min === undefined ||
+        (b.minInclusive === false ? finalValue > b.min : finalValue >= b.min);
+      const maxOk =
+        b.max === undefined ||
+        (b.maxInclusive === false ? finalValue < b.max : finalValue <= b.max);
       return minOk && maxOk;
     });
+    const hit = hitIdx >= 0 ? orderedBands[hitIdx] : undefined;
     return {
       level: hit ? hit.label : 'Out of bands',
+      matchedRow: matchingRow,
+      bandIndex: hitIdx >= 0 ? hitIdx : undefined,
+      bandCount: orderedBands.length,
       benchmarkIdUsed: benchmark.id,
     };
   }
 
-  return { level: 'Not evaluated', benchmarkIdUsed: benchmark.id };
+  return { level: 'Not evaluated', matchedRow: matchingRow, benchmarkIdUsed: benchmark.id };
+}
+
+export function evaluateResultAgainstBenchmark(params: {
+  finalValue: number | undefined;
+  athlete: Athlete;
+  sport: RosterSport;
+  benchmark?: LibraryBenchmark;
+  test?: LibraryTest;
+}): { level: string; benchmarkIdUsed?: string } {
+  const { finalValue, athlete, sport, benchmark, test } = params;
+  const athDetail = athlete.sportDetails?.find((d) => d.sport === sport);
+  const res = evaluateSampleAgainstBenchmark({
+    finalValue,
+    sport,
+    gender: athlete.gender,
+    age: athlete.age,
+    weightClass: athDetail?.weightClass,
+    event: athDetail?.position,
+    benchmark,
+    test,
+  });
+  return { level: res.level, benchmarkIdUsed: res.benchmarkIdUsed };
 }
 
 export function isResultCompleteForSubmission(
@@ -2156,4 +2342,737 @@ export function buildAllResultsExportCsv(params: {
   }
   return lines.join('\n');
 }
+
+// ==========================================
+// Stage 3: Result Formatting, Plain Changes, Radar, Anthropometry & Rankings
+// ==========================================
+
+export function getResultDate(r: TestResult): string {
+  return r.performedDate ?? r.publishedAt?.slice(0, 10) ?? r.recordedAt.slice(0, 10);
+}
+
+export function formatShortMonDate(isoDate: string): string {
+  const parts = isoDate.split('-');
+  if (parts.length !== 3) return isoDate;
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const m = Number(parts[1]) - 1;
+  const d = Number(parts[2]);
+  return `${d} ${months[m] ?? parts[1]}`;
+}
+
+export function formatResultValue(
+  value: number | undefined,
+  test: Pick<LibraryTest, 'type' | 'decimals' | 'unit' | 'minSecEntry'>
+): string {
+  if (value === undefined || !Number.isFinite(value)) return '—';
+  if (test.type === 'Rating') return `${value.toFixed(1)} / scale`;
+  if (test.minSecEntry && test.unit === 's' && value >= 60) {
+    const mins = Math.floor(value / 60);
+    const secs = Math.round(value - mins * 60);
+    return `${mins} min ${String(secs).padStart(2, '0')} s`;
+  }
+  return `${value.toFixed(test.decimals)} ${test.unit}`.trim();
+}
+
+export function isResultComparableTo(a: TestResult, b: TestResult, test: LibraryTest): boolean {
+  const sameMethod = (a.method ?? '') === (b.method ?? '');
+  if (!sameMethod) return false;
+  if (a.testVersion === b.testVersion) return true;
+  // Assume adjacent versions marked comparable only if test.comparableToPrev is true
+  if (Math.abs(a.testVersion - b.testVersion) === 1 && test.comparableToPrev) return true;
+  return false;
+}
+
+export function formatPlainChangeText(params: {
+  current: TestResult;
+  comparison?: TestResult;
+  test: LibraryTest;
+  settings: LibrarySettings;
+}): {
+  text: string;
+  isTooSmallToTell: boolean;
+  helperText?: string;
+  comparable: boolean;
+  tone: 'positive' | 'negative' | 'neutral';
+} {
+  const { current, comparison, test, settings } = params;
+  if (!comparison || current.finalValue === undefined || comparison.finalValue === undefined) {
+    return {
+      text: 'First recorded result',
+      isTooSmallToTell: false,
+      comparable: true,
+      tone: 'neutral',
+    };
+  }
+
+  const comparable = isResultComparableTo(current, comparison, test);
+  const compDate = formatShortMonDate(getResultDate(comparison));
+  const compDisplay = formatResultValue(comparison.finalValue, test);
+  if (!comparable) {
+    return {
+      text: `Earlier result: ${compDisplay} on ${compDate} (different version or method — not directly compared)`,
+      isTooSmallToTell: false,
+      comparable: false,
+      tone: 'neutral',
+    };
+  }
+
+  const diff = Number((current.finalValue - comparison.finalValue).toFixed(test.decimals + 1));
+  const absDiff = Math.abs(diff);
+  const absStr = test.type === 'Rating' ? absDiff.toFixed(1) : `${absDiff.toFixed(test.decimals)} ${test.unit}`.trim();
+
+  const typErr = settings.typicalErrors[test.id];
+  const tooSmall = Boolean(typErr && absDiff > 0 && absDiff <= typErr.value);
+  const helperText = tooSmall ? "We can't yet tell if this is a real change." : undefined;
+
+  if (absDiff === 0) {
+    const isNoDir = test.type === 'Body measure' || test.type === 'Rating' || test.direction === 'No direction';
+    return {
+      text: isNoDir
+        ? `Same value as ${compDisplay} on ${compDate}`
+        : `Same as ${compDisplay} on ${compDate}`,
+      isTooSmallToTell: false,
+      comparable: true,
+      tone: 'neutral',
+    };
+  }
+
+  // Never say "Better by", "Worse by", or "Within test noise".
+  // Body measures & ratings: "Up" / "Down" / "Same value"
+  if (test.type === 'Body measure' || test.type === 'Rating' || test.direction === 'No direction') {
+    const dirWord = diff > 0 ? 'Up' : 'Down';
+    return {
+      text: `${dirWord} ${absStr} from ${compDisplay} on ${compDate}`,
+      isTooSmallToTell: tooSmall,
+      helperText,
+      comparable: true,
+      tone: 'neutral',
+    };
+  }
+
+  // Performance directional tests
+  let unitWord = 'higher';
+  let isFavourable = false;
+  if (test.type === 'Time') {
+    if (test.direction === 'Lower is better') {
+      unitWord = diff < 0 ? 'faster' : 'slower';
+      isFavourable = diff < 0;
+    } else {
+      unitWord = diff > 0 ? 'longer' : 'shorter';
+      isFavourable = diff > 0;
+    }
+  } else if (test.type === 'Count') {
+    if (test.direction === 'Lower is better') {
+      unitWord = diff < 0 ? 'fewer' : 'more';
+      isFavourable = diff < 0;
+    } else {
+      unitWord = diff > 0 ? 'more' : 'fewer';
+      isFavourable = diff > 0;
+    }
+  } else {
+    // Distance or height / Load / Score
+    if (test.direction === 'Lower is better') {
+      unitWord = diff < 0 ? 'lower' : 'higher';
+      isFavourable = diff < 0;
+    } else {
+      unitWord = diff > 0 ? 'higher' : 'lower';
+      isFavourable = diff > 0;
+    }
+  }
+
+  return {
+    text: `${absStr} ${unitWord} than ${compDisplay} on ${compDate}`,
+    isTooSmallToTell: tooSmall,
+    helperText,
+    comparable: true,
+    tone: tooSmall ? 'neutral' : isFavourable ? 'positive' : 'negative',
+  };
+}
+
+export const ANTHROPOMETRY_GROUPS = [
+  'Body size',
+  'Skinfolds',
+  'Girths',
+  'Breadths',
+] as const;
+export type AnthropometryGroup = (typeof ANTHROPOMETRY_GROUPS)[number];
+
+export function getAnthropometryGroup(test: LibraryTest): AnthropometryGroup | null {
+  if (test.type !== 'Body measure' && test.domain !== 'Body composition') return null;
+  if (test.anthropometryGroup) return test.anthropometryGroup;
+  const n = test.name.toLowerCase();
+  if (n.includes('skinfold') || test.bodyMeasureMethod === 'Skinfolds') return 'Skinfolds';
+  if (n.includes('waist') || n.includes('hip') || n.includes('girth') || n.includes('circumference') || test.bodyMeasureMethod === 'Tape measure') {
+    return 'Girths';
+  }
+  if (n.includes('breadth') || n.includes('width') || n.includes('femur') || n.includes('humerus')) {
+    return 'Breadths';
+  }
+  return 'Body size';
+}
+
+export function getAthletePublishedResults(
+  athleteId: string,
+  results: TestResult[],
+  testId?: string
+): TestResult[] {
+  return results
+    .filter(
+      (r) =>
+        r.athleteId === athleteId &&
+        (!testId || r.testId === testId) &&
+        r.state === 'Published' &&
+        !r.supersededById &&
+        !r.notTestedReason &&
+        r.finalValue !== undefined
+    )
+    .sort((a, b) => getResultDate(a).localeCompare(getResultDate(b)));
+}
+
+export interface QualityRadarAxis {
+  quality: string;
+  testId: string;
+  testName: string;
+  score: number; // 0..100 normalised across bands
+  bandLabel: string;
+  valueDisplay: string;
+  date: string;
+  benchmarkName: string;
+}
+
+export function computeQualityRadarData(params: {
+  athlete: Athlete;
+  results: TestResult[];
+  tests: LibraryTest[];
+  benchmarks: LibraryBenchmark[];
+  hideHiddenBenchmarks: boolean;
+}): {
+  axes: QualityRadarAxis[];
+  unplotted: Array<{ testId: string; testName: string; reason: string; valueDisplay: string; date: string }>;
+} {
+  const { athlete, results, tests, benchmarks, hideHiddenBenchmarks } = params;
+  const published = getAthletePublishedResults(athlete.id, results);
+  const latestByTest = new Map<string, TestResult>();
+  published.forEach((r) => latestByTest.set(r.testId, r));
+
+  const axes: QualityRadarAxis[] = [];
+  const unplotted: Array<{
+    testId: string;
+    testName: string;
+    reason: string;
+    valueDisplay: string;
+    date: string;
+  }> = [];
+
+  latestByTest.forEach((res, testId) => {
+    const test = tests.find((t) => t.id === testId);
+    if (!test) return;
+    if (hideHiddenBenchmarks && test.type === 'Body measure') return;
+
+    const valDisplay = formatResultValue(res.finalValue, test);
+    const dateStr = formatShortMonDate(getResultDate(res));
+
+    const approvedMain = benchmarks.filter(
+      (b) =>
+        b.testId === test.id &&
+        b.state === 'Approved' &&
+        b.isMain &&
+        b.measureKey === 'main' &&
+        (!hideHiddenBenchmarks || !b.hiddenFromAthletes)
+    );
+    const mainBandsBm = approvedMain.find((b) => b.form === 'Bands');
+    const sport = res.sportUsed ?? athlete.mainSport;
+
+    if (!mainBandsBm) {
+      unplotted.push({
+        testId: test.id,
+        testName: test.name,
+        reason: approvedMain.length > 0 ? 'Main benchmark is not Bands' : 'No main band benchmark',
+        valueDisplay: valDisplay,
+        date: dateStr,
+      });
+      return;
+    }
+
+    const athDetail = athlete.sportDetails?.find((d) => d.sport === sport);
+    const evalOut = evaluateSampleAgainstBenchmark({
+      finalValue: res.finalValue,
+      sport,
+      gender: athlete.gender,
+      age: athlete.age,
+      weightClass: athDetail?.weightClass,
+      event: athDetail?.position,
+      benchmark: mainBandsBm,
+      test,
+    });
+
+    if (evalOut.bandIndex === undefined || !evalOut.bandCount || evalOut.bandCount < 2) {
+      unplotted.push({
+        testId: test.id,
+        testName: test.name,
+        reason: 'No matching demographic row',
+        valueDisplay: valDisplay,
+        date: dateStr,
+      });
+      return;
+    }
+
+    // Normalise band index (0..bandCount-1) to 25..100 cleanly
+    const stepScore = Math.round(((evalOut.bandIndex + 1) / evalOut.bandCount) * 100);
+    axes.push({
+      quality: test.quality,
+      testId: test.id,
+      testName: test.name,
+      score: stepScore,
+      bandLabel: evalOut.level,
+      valueDisplay: valDisplay,
+      date: dateStr,
+      benchmarkName: mainBandsBm.name,
+    });
+  });
+
+  return { axes, unplotted };
+}
+
+export interface ComparableStreamGroup {
+  streamKey: string;
+  label: string;
+  method?: string;
+  testVersion: number;
+  rows: Array<{
+    athlete: Athlete;
+    result: TestResult;
+    value: number;
+    valueDisplay: string;
+    date: string;
+    isImported: boolean;
+    benchmarkLevel: string;
+  }>;
+  top5ByGender: Array<{
+    gender: 'Male' | 'Female';
+    eligibleCount: number;
+    blockedReason?: string;
+    rankedRows: Array<{
+      position: number;
+      athlete: Athlete;
+      valueDisplay: string;
+      date: string;
+    }>;
+  }>;
+}
+
+export function findAthleteAgeGroup(
+  age: number,
+  ageGroups: LibraryAgeGroup[]
+): LibraryAgeGroup | undefined {
+  return ageGroups.find((g) => age >= g.ageMin && age <= g.ageMax);
+}
+
+export function computeCompetitionRanks<T extends { value: number }>(
+  items: T[],
+  direction: LibraryTestDirection
+): Array<T & { position: number; percentileMidpoint: number }> {
+  const lowerBetter = direction === 'Lower is better';
+  const sorted = [...items].sort((a, b) =>
+    lowerBetter ? a.value - b.value : b.value - a.value
+  );
+  const n = sorted.length;
+  return sorted.map((item, idx) => {
+    const betterCount = sorted.filter((other) =>
+      lowerBetter ? other.value < item.value : other.value > item.value
+    ).length;
+    const tiedCount = sorted.filter((other) => other.value === item.value).length - 1;
+    const beatenCount = n - 1 - betterCount - tiedCount;
+    const position = betterCount + 1;
+    const percentileMidpoint = n > 1 ? ((beatenCount + 0.5 * tiedCount) / (n - 1)) * 100 : 100;
+    return { ...item, position, percentileMidpoint };
+  });
+}
+
+export function computeRosterPerformanceAnalysis(params: {
+  roster: Roster;
+  athletes: Athlete[];
+  test: LibraryTest;
+  results: TestResult[];
+  settings: LibrarySettings;
+  benchmarks: LibraryBenchmark[];
+  todayDate: string;
+}): {
+  testedCount: number;
+  totalCount: number;
+  streams: ComparableStreamGroup[];
+} {
+  const { roster, athletes, test, results, settings, benchmarks, todayDate } = params;
+  const cutoffDate = addDays(todayDate, -365);
+  const rosterAthletes = roster.athleteIds
+    .map((id) => athletes.find((a) => a.id === id && a.status !== 'Deactivated'))
+    .filter((a): a is Athlete => Boolean(a));
+
+  const mainBm = getDefaultBenchmarkForTest(test.id, benchmarks);
+
+  // All published non-superseded results for this roster & test in last 12 months
+  const eligibleResults = results.filter(
+    (r) =>
+      r.testId === test.id &&
+      rosterAthletes.some((a) => a.id === r.athleteId) &&
+      r.state === 'Published' &&
+      !r.supersededById &&
+      !r.notTestedReason &&
+      r.finalValue !== undefined &&
+      getResultDate(r) >= cutoffDate
+  );
+
+  const testedAthleteSet = new Set(eligibleResults.map((r) => r.athleteId));
+
+  // Group into comparable (version, method) streams
+  const streamMap = new Map<string, TestResult[]>();
+  eligibleResults.forEach((r) => {
+    const sKey = `v${r.testVersion}::${r.method ?? 'Standard'}`;
+    const arr = streamMap.get(sKey) ?? [];
+    arr.push(r);
+    streamMap.set(sKey, arr);
+  });
+
+  const canRankType =
+    test.type !== 'Rating' &&
+    test.type !== 'Body measure' &&
+    test.direction !== 'No direction';
+  const hasUnusualLimit = Boolean(settings.unusualLimits[test.id]);
+
+  const streams: ComparableStreamGroup[] = [];
+  Array.from(streamMap.entries())
+    .sort((a, b) => b[0].localeCompare(a[0]))
+    .forEach(([streamKey, list]) => {
+      // Pick latest per athlete inside this comparable stream
+      const latestMap = new Map<string, TestResult>();
+      list.forEach((r) => {
+        const cur = latestMap.get(r.athleteId);
+        if (!cur || getResultDate(r) > getResultDate(cur)) {
+          latestMap.set(r.athleteId, r);
+        }
+      });
+
+      const first = list[0];
+      const rows = Array.from(latestMap.entries())
+        .map(([athId, res]) => {
+          const athlete = rosterAthletes.find((a) => a.id === athId)!;
+          const sport = res.sportUsed ?? athlete.mainSport;
+          const bmEval = evaluateResultAgainstBenchmark({
+            finalValue: res.finalValue,
+            athlete,
+            sport,
+            benchmark: mainBm,
+            test,
+          });
+          return {
+            athlete,
+            result: res,
+            value: res.finalValue!,
+            valueDisplay: formatResultValue(res.finalValue, test),
+            date: getResultDate(res),
+            isImported: res.origin === 'Imported',
+            benchmarkLevel: res.benchmarkLevel ?? bmEval.level,
+          };
+        })
+        .sort((a, b) =>
+          test.direction === 'Lower is better' ? a.value - b.value : b.value - a.value
+        );
+
+      const gendersInRoster: Array<'Male' | 'Female'> = Array.from(
+        new Set(rosterAthletes.map((a) => a.gender))
+      );
+
+      const top5ByGender = gendersInRoster.map((g) => {
+        const sessionOnly = rows.filter(
+          (row) => row.athlete.gender === g && !row.isImported
+        );
+        let blockedReason: string | undefined;
+        if (!canRankType) {
+          blockedReason = `${test.type === 'Rating' ? 'Rating' : test.type === 'Body measure' ? 'Body measure' : 'No-direction'} tests cannot be ranked.`;
+        } else if (!hasUnusualLimit) {
+          blockedReason = 'Set an Admin unusual-result limit to enable rankings.';
+        } else if (sessionOnly.length < 5) {
+          blockedReason = `Too few results to rank (${sessionOnly.length} of 5 required).`;
+        }
+
+        const ranked = blockedReason
+          ? []
+          : computeCompetitionRanks(sessionOnly, test.direction)
+              .filter((r) => r.position <= 5)
+              .map((r) => ({
+                position: r.position,
+                athlete: r.athlete,
+                valueDisplay: r.valueDisplay,
+                date: r.date,
+              }));
+
+        return {
+          gender: g,
+          eligibleCount: sessionOnly.length,
+          blockedReason,
+          rankedRows: ranked,
+        };
+      });
+
+      streams.push({
+        streamKey,
+        label: `v${first.testVersion}${first.method ? ` · ${first.method}` : ''}`,
+        method: first.method,
+        testVersion: first.testVersion,
+        rows,
+        top5ByGender,
+      });
+    });
+
+  return {
+    testedCount: testedAthleteSet.size,
+    totalCount: rosterAthletes.length,
+    streams,
+  };
+}
+
+export interface AthleteRankingSummaryRow {
+  position: number;
+  athleteId: string;
+  athleteName: string;
+  valueDisplay: string;
+  date: string;
+  isOwn: boolean;
+  countedTestPositions?: Array<{
+    testId: string;
+    testName: string;
+    position: number;
+    total: number;
+    valueDisplay: string;
+  }>;
+}
+
+export function computeSingleTestRankingCohort(params: {
+  athletes: Athlete[];
+  test: LibraryTest;
+  results: TestResult[];
+  settings: LibrarySettings;
+  todayDate: string;
+  minCount: number;
+  viewerAthleteId?: string;
+}): {
+  eligible: boolean;
+  blockedReason?: string;
+  count: number;
+  rows: AthleteRankingSummaryRow[];
+} {
+  const { athletes, test, results, settings, todayDate, minCount, viewerAthleteId } = params;
+  if (test.type === 'Rating' || test.type === 'Body measure' || test.direction === 'No direction') {
+    return {
+      eligible: false,
+      blockedReason: 'This test type cannot be ranked.',
+      count: 0,
+      rows: [],
+    };
+  }
+  if (!settings.unusualLimits[test.id]) {
+    return {
+      eligible: false,
+      blockedReason: 'Needs an Admin unusual-result limit before ranking.',
+      count: 0,
+      rows: [],
+    };
+  }
+
+  const cutoffDate = addDays(todayDate, -365);
+  const athSet = new Set(athletes.map((a) => a.id));
+  const candidates = results.filter(
+    (r) =>
+      r.testId === test.id &&
+      athSet.has(r.athleteId) &&
+      r.origin !== 'Imported' &&
+      r.state === 'Published' &&
+      !r.supersededById &&
+      !r.notTestedReason &&
+      r.finalValue !== undefined &&
+      getResultDate(r) >= cutoffDate
+  );
+
+  // Pick dominant/latest comparable version
+  const latestByAthlete = new Map<string, TestResult>();
+  candidates.forEach((r) => {
+    const cur = latestByAthlete.get(r.athleteId);
+    if (!cur || getResultDate(r) > getResultDate(cur)) {
+      latestByAthlete.set(r.athleteId, r);
+    }
+  });
+
+  const items = Array.from(latestByAthlete.entries()).map(([athId, res]) => ({
+    athlete: athletes.find((a) => a.id === athId)!,
+    value: res.finalValue!,
+    date: getResultDate(res),
+  }));
+
+  if (items.length < minCount) {
+    return {
+      eligible: false,
+      blockedReason: 'Too few results to rank',
+      count: items.length,
+      rows: [],
+    };
+  }
+
+  const ranked = computeCompetitionRanks(items, test.direction);
+  return {
+    eligible: true,
+    count: ranked.length,
+    rows: ranked.map((r) => ({
+      position: r.position,
+      athleteId: r.athlete.id,
+      athleteName: r.athlete.name,
+      valueDisplay: formatResultValue(r.value, test),
+      date: r.date,
+      isOwn: r.athlete.id === viewerAthleteId,
+    })),
+  };
+}
+
+export function computeBatteryRankingCohort(params: {
+  athletes: Athlete[];
+  battery: LibraryBattery;
+  tests: LibraryTest[];
+  results: TestResult[];
+  settings: LibrarySettings;
+  todayDate: string;
+  minCount: number;
+  viewerAthleteId?: string;
+}): {
+  eligible: boolean;
+  blockedReason?: string;
+  count: number;
+  rows: AthleteRankingSummaryRow[];
+} {
+  const { athletes, battery, tests, results, settings, todayDate, minCount, viewerAthleteId } = params;
+  if (!battery.overallRanking.enabled) {
+    return { eligible: false, blockedReason: 'Overall ranking is off for this battery.', count: 0, rows: [] };
+  }
+
+  const countedEntries = Object.entries(battery.overallRanking.weights)
+    .filter(([, w]) => Number(w) > 0)
+    .map(([testId, weight]) => ({
+      test: tests.find((t) => t.id === testId),
+      weight: Number(weight),
+    }))
+    .filter((e): e is { test: LibraryTest; weight: number } => Boolean(e.test));
+
+  if (countedEntries.length < 2) {
+    return { eligible: false, blockedReason: 'At least 2 counted tests are required.', count: 0, rows: [] };
+  }
+
+  for (const e of countedEntries) {
+    const can = canTestCountInBatteryRanking(e.test);
+    if (!can.ok) return { eligible: false, blockedReason: can.reason, count: 0, rows: [] };
+    if (!settings.unusualLimits[e.test.id]) {
+      return {
+        eligible: false,
+        blockedReason: `"${e.test.name}" needs an Admin unusual-result limit.`,
+        count: 0,
+        rows: [],
+      };
+    }
+  }
+
+  const cutoffDate = addDays(todayDate, -365);
+  // Only athletes who have a valid non-imported published result on EVERY counted test
+  const perTestRankings = new Map<string, Map<string, { position: number; pct: number; total: number; valDisp: string; date: string }>>();
+
+  const latestMapByTest = new Map<string, Map<string, TestResult>>();
+  countedEntries.forEach(({ test }) => {
+    const m = new Map<string, TestResult>();
+    results
+      .filter(
+        (r) =>
+          r.testId === test.id &&
+          athletes.some((a) => a.id === r.athleteId) &&
+          r.origin !== 'Imported' &&
+          r.state === 'Published' &&
+          !r.supersededById &&
+          !r.notTestedReason &&
+          r.finalValue !== undefined &&
+          getResultDate(r) >= cutoffDate
+      )
+      .forEach((r) => {
+        const cur = m.get(r.athleteId);
+        if (!cur || getResultDate(r) > getResultDate(cur)) m.set(r.athleteId, r);
+      });
+    latestMapByTest.set(test.id, m);
+  });
+
+  const eligibleAthletes = athletes.filter((a) =>
+    countedEntries.every(({ test }) => latestMapByTest.get(test.id)?.has(a.id))
+  );
+
+  if (eligibleAthletes.length < minCount) {
+    return {
+      eligible: false,
+      blockedReason: 'Too few results to rank',
+      count: eligibleAthletes.length,
+      rows: [],
+    };
+  }
+
+  countedEntries.forEach(({ test }) => {
+    const items = eligibleAthletes.map((a) => {
+      const res = latestMapByTest.get(test.id)!.get(a.id)!;
+      return { athleteId: a.id, value: res.finalValue!, date: getResultDate(res) };
+    });
+    const ranked = computeCompetitionRanks(items, test.direction);
+    const rankLookup = new Map<string, { position: number; pct: number; total: number; valDisp: string; date: string }>();
+    ranked.forEach((r) =>
+      rankLookup.set(r.athleteId, {
+        position: r.position,
+        pct: r.percentileMidpoint,
+        total: ranked.length,
+        valDisp: formatResultValue(r.value, test),
+        date: r.date,
+      })
+    );
+    perTestRankings.set(test.id, rankLookup);
+  });
+
+  const combinedItems = eligibleAthletes.map((a) => {
+    let weightedSum = 0;
+    let latestDate = '';
+    const testPositions: AthleteRankingSummaryRow['countedTestPositions'] = [];
+    countedEntries.forEach(({ test, weight }) => {
+      const info = perTestRankings.get(test.id)!.get(a.id)!;
+      weightedSum += info.pct * (weight / 100);
+      if (!latestDate || info.date > latestDate) latestDate = info.date;
+      testPositions.push({
+        testId: test.id,
+        testName: test.name,
+        position: info.position,
+        total: info.total,
+        valueDisplay: info.valDisp,
+      });
+    });
+    return {
+      athlete: a,
+      value: Number(weightedSum.toFixed(1)),
+      date: latestDate,
+      testPositions,
+    };
+  });
+
+  const overallRanked = computeCompetitionRanks(combinedItems, 'Higher is better');
+  return {
+    eligible: true,
+    count: overallRanked.length,
+    rows: overallRanked.map((r) => ({
+      position: r.position,
+      athleteId: r.athlete.id,
+      athleteName: r.athlete.name,
+      valueDisplay: `${r.value.toFixed(1)} pts`,
+      date: r.date,
+      isOwn: r.athlete.id === viewerAthleteId,
+      countedTestPositions: r.testPositions,
+    })),
+  };
+}
+
 

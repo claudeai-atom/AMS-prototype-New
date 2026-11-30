@@ -1,9 +1,12 @@
 import {
   AlertCircle,
+  Award,
+  BarChart3,
   Calendar,
   CheckCircle2,
   HeartPulse,
   Lock,
+  Trophy,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import {
@@ -19,12 +22,24 @@ import {
   YAxis,
 } from 'recharts';
 import { getCaseDisplayStage, isCaseOpen, isCaseReviewOverdue } from '../../lib/caseRules';
-import { canViewFullDob } from '../../lib/libraryRules';
+import {
+  ANTHROPOMETRY_GROUPS,
+  canTestCountInBatteryRanking,
+  canViewFullDob,
+  computeSingleTestRankingCohort,
+  formatPlainChangeText,
+  formatResultValue,
+  formatShortMonDate,
+  getAnthropometryGroup,
+  getAthletePublishedResults,
+  getResultDate,
+} from '../../lib/libraryRules';
 import { hooperIndex, computeAthleteLoadMetrics } from '../../lib/monitoring';
 import { getPublicSessions, isSessionPrivate } from '../../lib/privacy';
 import { showActionToast, showErrorToast } from '../../lib/toast';
 import { addDays, cn, formatDateCompact, parseClock } from '../../lib/utils';
 import { useAmsStore } from '../../store/useAmsStore';
+import { ChartCard, LibraryEmptyState, StatusChip } from '../library/LibraryPrimitives';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../ui/card';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../ui/dialog';
@@ -33,25 +48,92 @@ import { AthleteStatusLine } from '../ui/status-badge';
 export function AthleteExperience({
   section,
 }: {
-  section: 'dashboard' | 'morning-check' | 'my-log' | 'my-status';
+  section: 'dashboard' | 'morning-check' | 'my-log' | 'my-status' | 'my-results' | 'my-rosters';
 }) {
   const {
     activeUserId,
     users,
     athletes,
+    rosters,
     hooperEntries,
     sessions,
     cases,
+    libraryTests,
+    libraryBenchmarks,
+    librarySettings,
+    testResults,
     demoClock,
     submitHooperCheck,
     athleteAskToReturn,
     athleteNotReady,
+    openAthleteProfile,
     setNav,
   } = useAmsStore();
 
   const { date: today } = parseClock(demoClock);
   const activeUser = users.find((u) => u.id === activeUserId);
   const athlete = athletes.find((a) => a.id === activeUser?.athleteId) ?? athletes[0];
+
+  const myPublishedResults = useMemo(() => {
+    return getAthletePublishedResults(athlete.id, testResults).filter((r) => {
+      const t = libraryTests.find((x) => x.id === r.testId);
+      return t && t.domain !== 'Psychology & Cognition';
+    });
+  }, [athlete.id, testResults, libraryTests]);
+
+  const myTestsGrouped = useMemo(() => {
+    const map = new Map<string, typeof myPublishedResults>();
+    myPublishedResults.forEach((r) => {
+      const arr = map.get(r.testId) ?? [];
+      arr.push(r);
+      map.set(r.testId, arr);
+    });
+    return Array.from(map.entries()).map(([testId, list]) => {
+      const test = libraryTests.find((t) => t.id === testId)!;
+      const sorted = [...list].sort((a, b) => getResultDate(a).localeCompare(getResultDate(b)));
+      const latest = sorted[sorted.length - 1];
+      const prev = sorted.length >= 2 ? sorted[sorted.length - 2] : undefined;
+      const change = formatPlainChangeText({
+        current: latest,
+        comparison: prev,
+        test,
+        settings: librarySettings,
+      });
+      const bmUsed = latest.benchmarkIdUsed
+        ? libraryBenchmarks.find((b) => b.id === latest.benchmarkIdUsed)
+        : undefined;
+      const bmLevel = bmUsed?.hiddenFromAthletes ? undefined : latest.benchmarkLevel;
+      return {
+        test,
+        results: sorted,
+        latest,
+        change,
+        bmLevel,
+        anthroGroup: getAnthropometryGroup(test),
+      };
+    });
+  }, [myPublishedResults, libraryTests, librarySettings, libraryBenchmarks]);
+
+  const [selectedMyTestId, setSelectedMyTestId] = useState<string>('');
+  const [selectedRosterRankTestId, setSelectedRosterRankTestId] = useState<string>('');
+
+  const myRosters = useMemo(
+    () => rosters.filter((r) => r.id === athlete.rosterId || r.athleteIds.includes(athlete.id)),
+    [rosters, athlete.rosterId, athlete.id]
+  );
+
+  const rankableTestsForAthlete = useMemo(
+    () =>
+      libraryTests.filter(
+        (t) =>
+          !t.isTemplate &&
+          t.enabled &&
+          t.state === 'Ready' &&
+          t.domain !== 'Psychology & Cognition' &&
+          canTestCountInBatteryRanking(t).ok
+      ),
+    [libraryTests]
+  );
 
   const todayEntry = hooperEntries.find(
     (h) => h.athleteId === athlete.id && h.date === today
@@ -205,6 +287,42 @@ export function AthleteExperience({
                   </div>
                 </div>
               ))}
+            </CardContent>
+          </Card>
+
+          <Card className="md:col-span-2">
+            <CardHeader className="flex flex-row items-center justify-between gap-2">
+              <CardTitle className="flex items-center gap-2">
+                <BarChart3 className="h-4 w-4 text-indigo-600" />
+                My Latest Test Results
+              </CardTitle>
+              <Button size="sm" variant="outline" onClick={() => setNav('my-results')}>
+                View all ({myPublishedResults.length})
+              </Button>
+            </CardHeader>
+            <CardContent className="text-xs">
+              {myTestsGrouped.length === 0 ? (
+                <p className="text-slate-500">No published test results yet.</p>
+              ) : (
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                  {myTestsGrouped.slice(0, 3).map((item) => (
+                    <div
+                      key={item.test.id}
+                      className="rounded-lg border border-slate-200 p-3 space-y-1 dark:border-slate-800"
+                    >
+                      <div className="font-medium text-slate-900 dark:text-slate-100 truncate">
+                        {item.test.name}
+                      </div>
+                      <div className="font-mono text-base font-semibold tabular-nums text-indigo-700 dark:text-indigo-300">
+                        {formatResultValue(item.latest.finalValue, item.test)}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {formatShortMonDate(getResultDate(item.latest))} · {item.change.text}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </CardContent>
           </Card>
         </div>
@@ -742,6 +860,284 @@ export function AthleteExperience({
               )}
             </CardContent>
           </Card>
+        </div>
+      )}
+
+      {/* My Results (Athlete-safe view; hides hiddenFromAthletes & Psychology) */}
+      {section === 'my-results' && (
+        <div className="space-y-4 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                My Performance &amp; Test Results
+              </h2>
+              <p className="text-slate-500">
+                Published test results with plain-language comparisons (Demo data).
+              </p>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => openAthleteProfile(athlete.id)}
+            >
+              Open Full Profile
+            </Button>
+          </div>
+
+          {myTestsGrouped.length === 0 ? (
+            <LibraryEmptyState
+              variant="nothing-yet"
+              title="No published results yet"
+              description="Once staff publish your testing results, they will appear here."
+            />
+          ) : (
+            <>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {myTestsGrouped
+                  .filter((x) => !x.anthroGroup)
+                  .map((entry) => (
+                    <div
+                      key={entry.test.id}
+                      className="rounded-xl border border-slate-200 bg-white p-4 space-y-2 dark:border-slate-800 dark:bg-slate-900"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="font-semibold text-sm text-slate-900 dark:text-slate-100">
+                            {entry.test.name}
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            {formatShortMonDate(getResultDate(entry.latest))}
+                          </div>
+                        </div>
+                        {entry.bmLevel &&
+                          entry.bmLevel !== 'No benchmark' &&
+                          entry.bmLevel !== 'No matching row' && (
+                            <StatusChip label={entry.bmLevel} tone="indigo" />
+                          )}
+                      </div>
+                      <div className="font-mono text-xl font-semibold tabular-nums text-indigo-700 dark:text-indigo-300">
+                        {formatResultValue(entry.latest.finalValue, entry.test)}
+                      </div>
+                      <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                        {entry.change.text}
+                      </div>
+                      {entry.change.helperText && (
+                        <div className="text-[11px] text-amber-700 dark:text-amber-300">
+                          {entry.change.helperText}
+                        </div>
+                      )}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="h-8 px-2 text-[11px]"
+                        onClick={() => setSelectedMyTestId(entry.test.id)}
+                      >
+                        Show trend chart
+                      </Button>
+                    </div>
+                  ))}
+              </div>
+
+              {(() => {
+                const detail =
+                  myTestsGrouped.find((x) => x.test.id === selectedMyTestId) ?? myTestsGrouped[0];
+                if (!detail) return null;
+                return (
+                  <ChartCard
+                    title={`${detail.test.name}${detail.test.unit ? ` (${detail.test.unit})` : ''}`}
+                    subtitle={detail.test.direction}
+                    summary={detail.change.text}
+                    chartSlot={
+                      <ResponsiveContainer width="100%" height={220}>
+                        <LineChart
+                          data={detail.results.map((r) => ({
+                            date: formatShortMonDate(getResultDate(r)),
+                            value: r.finalValue,
+                          }))}
+                        >
+                          <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                          <XAxis dataKey="date" tick={{ fontSize: 11 }} />
+                          <YAxis tick={{ fontSize: 11 }} domain={['auto', 'auto']} />
+                          <RechartsTooltip />
+                          <Line
+                            type="monotone"
+                            dataKey="value"
+                            stroke="#4f46e5"
+                            strokeWidth={2}
+                            dot={{ r: 4 }}
+                          />
+                        </LineChart>
+                      </ResponsiveContainer>
+                    }
+                    tableSlot={
+                      <table className="w-full text-left text-xs">
+                        <thead className="border-b border-slate-200 text-[11px] text-slate-500 dark:border-slate-800">
+                          <tr>
+                            <th className="py-2 pr-3">Date</th>
+                            <th className="py-2 pr-3 text-right">Value</th>
+                            <th className="py-2">Origin</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {[...detail.results].reverse().map((r) => (
+                            <tr key={r.id}>
+                              <td className="py-2 pr-3 font-mono">
+                                {formatShortMonDate(getResultDate(r))}
+                              </td>
+                              <td className="py-2 pr-3 text-right font-mono font-semibold tabular-nums">
+                                {formatResultValue(r.finalValue, detail.test)}
+                              </td>
+                              <td className="py-2">{r.origin}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    }
+                  />
+                );
+              })()}
+
+              {myTestsGrouped.some((x) => Boolean(x.anthroGroup)) && (
+                <Card>
+                  <CardHeader>
+                    <CardTitle>Body Measures</CardTitle>
+                  </CardHeader>
+                  <CardContent className="space-y-3">
+                    {ANTHROPOMETRY_GROUPS.map((grp) => {
+                      const items = myTestsGrouped.filter((x) => x.anthroGroup === grp);
+                      if (items.length === 0) return null;
+                      return (
+                        <div key={grp} className="space-y-1.5">
+                          <div className="font-semibold text-slate-700 dark:text-slate-300">
+                            {grp}
+                          </div>
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                            {items.map((entry) => (
+                              <div
+                                key={entry.test.id}
+                                className="flex items-center justify-between rounded-lg border border-slate-200 px-3 py-2 dark:border-slate-800"
+                              >
+                                <span>{entry.test.name}</span>
+                                <span className="font-mono font-semibold tabular-nums">
+                                  {formatResultValue(entry.latest.finalValue, entry.test)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </CardContent>
+                </Card>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {/* My Rosters (Shows rankings ONLY when Admin enabled athleteRosterRankingEnabled) */}
+      {section === 'my-rosters' && (
+        <div className="space-y-4 text-xs">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              My Rosters
+            </h2>
+            <p className="text-slate-500">
+              Squad membership and test rankings when enabled by Admin (Demo data).
+            </p>
+          </div>
+
+          {myRosters.length === 0 ? (
+            <LibraryEmptyState
+              variant="nothing-yet"
+              title="No roster assigned"
+              description="You are not currently assigned to a squad roster."
+            />
+          ) : (
+            myRosters.map((roster) => {
+              const rankTest =
+                rankableTestsForAthlete.find((t) => t.id === selectedRosterRankTestId) ??
+                rankableTestsForAthlete[0];
+              const rosterMembers = athletes.filter(
+                (a) => roster.athleteIds.includes(a.id) && a.status !== 'Deactivated'
+              );
+              const rankingOut =
+                roster.athleteRosterRankingEnabled && rankTest
+                  ? computeSingleTestRankingCohort({
+                      athletes: rosterMembers,
+                      test: rankTest,
+                      results: testResults,
+                      settings: librarySettings,
+                      todayDate: today,
+                      minCount: 5,
+                      viewerAthleteId: athlete.id,
+                    })
+                  : null;
+
+              return (
+                <Card key={roster.id}>
+                  <CardHeader className="border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <CardTitle className="flex items-center gap-2">
+                        <Trophy className="h-4 w-4 text-indigo-600" />
+                        {roster.name}
+                      </CardTitle>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        {roster.sport} · {roster.gender} · {rosterMembers.length} athletes
+                      </p>
+                    </div>
+                    {roster.athleteRosterRankingEnabled && rankTest && (
+                      <select
+                        value={rankTest.id}
+                        onChange={(e) => setSelectedRosterRankTestId(e.target.value)}
+                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                      >
+                        {rankableTestsForAthlete.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.name} ({t.unit || t.type})
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </CardHeader>
+                  <CardContent className="pt-4">
+                    {!roster.athleteRosterRankingEnabled ? (
+                      <div className="flex items-center gap-2 text-slate-500">
+                        <Lock className="h-4 w-4 shrink-0" />
+                        <span>Roster rankings are turned off for athletes on this squad.</span>
+                      </div>
+                    ) : !rankingOut?.eligible ? (
+                      <div className="text-slate-500">
+                        {rankingOut?.blockedReason ?? 'Too few results to rank'}
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {rankingOut.rows.map((row) => (
+                          <div
+                            key={row.athleteId}
+                            className={cn(
+                              'flex items-center justify-between py-2 px-2 rounded-md',
+                              row.isOwn && 'bg-indigo-50/70 dark:bg-indigo-950/30 font-semibold'
+                            )}
+                          >
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono text-slate-500 w-6">#{row.position}</span>
+                              {row.position <= 3 && <Award className="h-3.5 w-3.5 text-amber-500" />}
+                              <span>{row.athleteName}</span>
+                              {row.isOwn && <StatusChip label="You" tone="indigo" />}
+                            </div>
+                            <span className="font-mono tabular-nums">{row.valueDisplay}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+              );
+            })
+          )}
         </div>
       )}
 

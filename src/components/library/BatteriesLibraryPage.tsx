@@ -30,6 +30,7 @@ export function BatteriesLibraryPage() {
     setLibraryBuilderContext,
     setNav,
     copyLibraryBattery,
+    toggleBatteryInactive,
   } = useAmsStore();
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -94,7 +95,7 @@ export function BatteriesLibraryPage() {
         <div>
           <div className="font-medium text-slate-900 dark:text-slate-100">{b.name}</div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400">
-            {b.description ?? 'Not specified'}
+            {b.intendedGroup || b.description || 'Not specified'}
           </div>
         </div>
       ),
@@ -134,10 +135,13 @@ export function BatteriesLibraryPage() {
       key: 'state',
       header: 'Status',
       render: (b) => (
-        <StatusChip
-          label={b.state}
-          tone={b.state === 'Ready' ? 'emerald' : 'amber'}
-        />
+        <div className="flex flex-wrap items-center gap-1">
+          <StatusChip
+            label={b.state}
+            tone={b.state === 'Ready' ? 'emerald' : 'amber'}
+          />
+          {b.inactive && <StatusChip label="Inactive" tone="slate" />}
+        </div>
       ),
     },
     {
@@ -176,7 +180,7 @@ export function BatteriesLibraryPage() {
               onClick={() => handleCopy(b)}
             >
               <Copy className="h-3 w-3" />
-              <span>Copy existing</span>
+              <span>{b.origin === 'Built-in' ? 'Copy' : 'Copy existing'}</span>
             </Button>
           )}
         </div>
@@ -243,10 +247,13 @@ export function BatteriesLibraryPage() {
           title: b.name,
           subtitle: b.origin,
           badge: (
-            <StatusChip
-              label={b.state}
-              tone={b.state === 'Ready' ? 'emerald' : 'amber'}
-            />
+            <div className="flex flex-wrap gap-1">
+              <StatusChip
+                label={b.state}
+                tone={b.state === 'Ready' ? 'emerald' : 'amber'}
+              />
+              {b.inactive && <StatusChip label="Inactive" tone="slate" />}
+            </div>
           ),
           facts: [
             { label: 'Tests', value: String(b.tests.length) },
@@ -286,7 +293,11 @@ export function BatteriesLibraryPage() {
         open={Boolean(selected)}
         onClose={() => setSelectedId(null)}
         title={selected?.name ?? ''}
-        subtitle={selected ? `${selected.origin} · ${selected.state}` : ''}
+        subtitle={
+          selected
+            ? `${selected.origin} · ${selected.state}${selected.inactive ? ' · Inactive' : ''}`
+            : ''
+        }
         footer={
           selected && (
             <>
@@ -298,28 +309,47 @@ export function BatteriesLibraryPage() {
                   onClick={() => handleCopy(selected)}
                 >
                   <Copy className="h-3.5 w-3.5" />
-                  <span>Copy existing</span>
+                  <span>{selected.origin === 'Built-in' ? 'Copy' : 'Copy existing'}</span>
                 </Button>
               )}
               {selected.origin === 'Custom' && canCreate && (
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={() => {
-                    const id = selected.id;
-                    const step = selected.draftStep ?? 1;
-                    setSelectedId(null);
-                    setLibraryBuilderContext({
-                      mode: 'battery-edit',
-                      editingId: id,
-                      step,
-                    });
-                  }}
-                >
-                  {selected.state === 'Draft'
-                    ? `Continue: step ${selected.draftStep ?? 1} of 4`
-                    : 'Edit battery'}
-                </Button>
+                <>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      const res = toggleBatteryInactive(selected.id, !selected.inactive);
+                      if (!res.ok) {
+                        showErrorToast(res.error ?? 'Could not update battery');
+                        return;
+                      }
+                      showActionToast(
+                        selected.inactive ? 'Battery reactivated' : 'Battery marked inactive'
+                      );
+                    }}
+                  >
+                    {selected.inactive ? 'Reactivate' : 'Make inactive'}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => {
+                      const id = selected.id;
+                      const step = selected.draftStep ?? 1;
+                      setSelectedId(null);
+                      setLibraryBuilderContext({
+                        mode: 'battery-edit',
+                        editingId: id,
+                        step,
+                      });
+                    }}
+                  >
+                    {selected.state === 'Draft'
+                      ? `Continue: step ${selected.draftStep ?? 1} of 4`
+                      : 'Edit battery'}
+                  </Button>
+                </>
               )}
             </>
           )
@@ -327,9 +357,23 @@ export function BatteriesLibraryPage() {
       >
         {selected && (
           <div className="space-y-4">
-            <p className="text-slate-600 dark:text-slate-300">
-              {selected.description ?? 'Not specified'}
-            </p>
+            <div className="flex flex-wrap gap-2">
+              <StatusChip
+                label={selected.state}
+                tone={selected.state === 'Ready' ? 'emerald' : 'amber'}
+              />
+              {selected.inactive && <StatusChip label="Inactive" tone="slate" />}
+            </div>
+            <dl className="grid grid-cols-2 gap-3 rounded-xl border border-slate-200 p-3 dark:border-slate-800">
+              <div>
+                <dt className="text-slate-500">Description</dt>
+                <dd className="font-medium">{selected.description ?? 'Not specified'}</dd>
+              </div>
+              <div>
+                <dt className="text-slate-500">Intended group</dt>
+                <dd className="font-medium">{selected.intendedGroup ?? 'Not specified'}</dd>
+              </div>
+            </dl>
             <div>
               <div className="font-semibold text-slate-900 dark:text-slate-100 mb-2">
                 Ordered Tests ({selected.tests.length})
@@ -348,6 +392,14 @@ export function BatteriesLibraryPage() {
                         <span className="font-medium">{t?.name ?? item.testId}</span>
                         {item.station && (
                           <span className="ml-2 text-slate-500">· {item.station}</span>
+                        )}
+                        {item.eitherOfGroup && (
+                          <span className="ml-2 text-indigo-600 dark:text-indigo-400">
+                            · either of these ({item.eitherOfGroup})
+                          </span>
+                        )}
+                        {item.note && (
+                          <span className="ml-2 text-slate-500">· {item.note}</span>
                         )}
                       </span>
                       {selected.overallRanking.enabled && w !== undefined && (
@@ -375,6 +427,9 @@ export function BatteriesLibraryPage() {
                 <div className="font-semibold text-slate-900 dark:text-slate-100 mb-1.5">
                   Variants ({selected.variants.length})
                 </div>
+                <p className="text-[11px] text-slate-500 mb-2">
+                  If an athlete matches no variant, the battery&apos;s default test list applies.
+                </p>
                 <div className="space-y-1.5">
                   {selected.variants.map((v) => (
                     <div
@@ -396,3 +451,4 @@ export function BatteriesLibraryPage() {
     </div>
   );
 }
+

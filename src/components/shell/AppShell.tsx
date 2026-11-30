@@ -1,5 +1,6 @@
 import {
   Activity,
+  BarChart3,
   Bell,
   BookOpen,
   Building2,
@@ -22,6 +23,7 @@ import {
   ShieldAlert,
   SlidersHorizontal,
   Sun,
+  Trophy,
   UserCheck,
   UserRound,
   Users,
@@ -83,6 +85,8 @@ const NAV_BY_ROLE: Record<Role, NavItem[]> = {
     { id: 'morning-check', label: 'Morning Check', shortLabel: 'Check-in', icon: HeartPulse },
     { id: 'my-log', label: 'My Log', shortLabel: 'My Log', icon: Activity },
     { id: 'my-status', label: 'My Status', shortLabel: 'Status', icon: UserCheck },
+    { id: 'my-results', label: 'My Results', shortLabel: 'Results', icon: BarChart3 },
+    { id: 'my-rosters', label: 'My Rosters', shortLabel: 'Rosters', icon: Trophy },
   ],
   Medic: [
     { id: 'calendar', label: 'Calendar', shortLabel: 'Calendar', icon: Calendar },
@@ -149,7 +153,11 @@ const NAV_TITLES: Record<NavSection, string> = {
   'library-benchmarks': 'Benchmarks',
   'library-rounds': 'Testing Rounds',
   'library-results': 'Results',
+  'library-rankings': 'Rankings',
   'library-settings': 'Library Settings',
+  'my-tests': 'My Tests',
+  'my-results': 'My Results',
+  'my-rosters': 'My Rosters',
   'access-denied': 'Access Denied',
 };
 
@@ -195,6 +203,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       | 'library-benchmarks'
       | 'library-rounds'
       | 'library-results'
+      | 'library-rankings'
       | 'library-settings';
     label: string;
   }> = [
@@ -204,6 +213,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     { id: 'library-benchmarks', label: 'Benchmarks' },
     { id: 'library-rounds', label: 'Testing Rounds' },
     { id: 'library-results', label: 'Results' },
+    { id: 'library-rankings', label: 'Rankings' },
     ...(showLibrarySettings ? [{ id: 'library-settings' as const, label: 'Settings' }] : []),
   ];
   const { date: clockDate, time: clockTime } = parseClock(demoClock);

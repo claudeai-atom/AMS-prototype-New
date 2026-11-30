@@ -12,7 +12,9 @@ import {
 import {
   type FieldValidationError,
   canApproveBenchmarks,
+  evaluateSampleAgainstBenchmark,
   generateBenchmarkCsvTemplate,
+  getAllowedBenchmarkForms,
   parseBenchmarkCsv,
   validateBenchmarkDraft,
 } from '../../lib/libraryRules';
@@ -61,9 +63,9 @@ function createDefaultRow(form: BenchmarkForm, sport: RosterSport | 'All sports'
     base.targetMax = 10;
   } else {
     base.bands = [
-      { label: 'Developing', min: 0, max: 49.9 },
-      { label: 'Proficient', min: 50, max: 74.9 },
-      { label: 'Elite', min: 75, max: 100 },
+      { label: 'Developing', order: 1, min: 0, max: 49.9, minInclusive: true, maxInclusive: true },
+      { label: 'Proficient', order: 2, min: 50, max: 74.9, minInclusive: true, maxInclusive: true },
+      { label: 'Elite', order: 3, min: 75, max: 100, minInclusive: true, maxInclusive: true },
     ];
   }
   return base;
@@ -80,11 +82,12 @@ export function BenchmarkBuilderPage({
 }) {
   const {
     activeRole,
+    athletes,
     demoClock,
     libraryTests,
     libraryBenchmarks,
     librarySaveStatus,
-    setLibrarySaveStatus,
+    benchmarkPreTestId,
     saveBenchmarkDraft,
     submitBenchmarkForReview,
     approveBenchmark,
@@ -110,26 +113,35 @@ export function BenchmarkBuilderPage({
 
   const defaultTest =
     (existing?.testId ? libraryTests.find((t) => t.id === existing.testId) : undefined) ??
+    (benchmarkPreTestId ? libraryTests.find((t) => t.id === benchmarkPreTestId) : undefined) ??
     selectableTests.find((t) => t.state === 'Ready') ??
     selectableTests[0];
+
+  const initialAllowedForms = getAllowedBenchmarkForms(defaultTest);
+  const initialForm: BenchmarkForm =
+    existing?.form ??
+    (initialAllowedForms.includes('Bands') ? 'Bands' : initialAllowedForms[0] ?? 'Bands');
 
   const [source, setSource] = useState(existing?.source ?? '');
   const [name, setName] = useState(existing?.name ?? '');
   const [testId, setTestId] = useState(existing?.testId ?? defaultTest?.id ?? '');
   const [measureKey, setMeasureKey] = useState(existing?.measureKey ?? 'main');
   const [criterionId, setCriterionId] = useState(existing?.criterionId ?? 'overall-avg');
-  const [form, setForm] = useState<BenchmarkForm>(existing?.form ?? 'Bands');
+  const [form, setForm] = useState<BenchmarkForm>(initialForm);
   const [cutoffDirection, setCutoffDirection] = useState<'At least' | 'At most'>(
     existing?.cutoffDirection ?? 'At least'
   );
   const [effectiveFrom, setEffectiveFrom] = useState(existing?.effectiveFrom ?? '');
+  const [effectiveTo, setEffectiveTo] = useState(existing?.effectiveTo ?? '');
+  const [purpose, setPurpose] = useState(existing?.purpose ?? '');
+  const [ageRule, setAgeRule] = useState(existing?.ageRule ?? '');
   const [hiddenFromAthletes, setHiddenFromAthletes] = useState<boolean>(
     existing?.hiddenFromAthletes ?? defaultTest?.domain === 'Body composition'
   );
   const [rows, setRows] = useState<BenchmarkRow[]>(
     existing?.rows && existing.rows.length > 0
       ? existing.rows
-      : [createDefaultRow(existing?.form ?? 'Bands')]
+      : [createDefaultRow(initialForm)]
   );
 
   const [errors, setErrors] = useState<FieldValidationError[]>([]);
@@ -139,14 +151,25 @@ export function BenchmarkBuilderPage({
   const [csvPreviewRows, setCsvPreviewRows] = useState<BenchmarkRow[]>([]);
   const [rejectOpen, setRejectOpen] = useState(false);
 
+  // Sample evaluation state on Step 3
+  const activeDemoAthletes = useMemo(
+    () => athletes.filter((a) => a.status !== 'Deactivated'),
+    [athletes]
+  );
+  const [sampleAthleteId, setSampleAthleteId] = useState<string>(
+    () => activeDemoAthletes[0]?.id ?? ''
+  );
+  const [sampleValueRaw, setSampleValueRaw] = useState<string>('45');
+
   const selectedTest = libraryTests.find((t) => t.id === testId);
+  const allowedForms = useMemo(() => getAllowedBenchmarkForms(selectedTest), [selectedTest]);
   const currentRecord = draftId
     ? libraryBenchmarks.find((b) => b.id === draftId)
     : existing;
   const isAdmin = canApproveBenchmarks(activeRole);
 
   const buildPayload = (): Partial<LibraryBenchmark> => ({
-    name: name.trim() || 'Untitled Benchmark (Demo data)',
+    name: name.trim(),
     source: source.trim(),
     testId,
     measureKey,
@@ -154,12 +177,22 @@ export function BenchmarkBuilderPage({
     form,
     cutoffDirection: form === 'Cut-off' ? cutoffDirection : undefined,
     effectiveFrom: effectiveFrom.trim() || undefined,
+    effectiveTo: effectiveTo.trim() || undefined,
+    purpose: purpose.trim() || undefined,
+    ageRule: ageRule.trim() || undefined,
     hiddenFromAthletes,
     rows,
   });
 
   const liveValidation = useMemo(
-    () => validateBenchmarkDraft(buildPayload(), libraryBenchmarks, todayDate, draftId),
+    () =>
+      validateBenchmarkDraft(
+        buildPayload(),
+        libraryBenchmarks,
+        todayDate,
+        draftId,
+        selectedTest
+      ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       name,
@@ -170,57 +203,17 @@ export function BenchmarkBuilderPage({
       form,
       cutoffDirection,
       effectiveFrom,
+      effectiveTo,
+      purpose,
+      ageRule,
       hiddenFromAthletes,
       rows,
       libraryBenchmarks,
       todayDate,
       draftId,
+      selectedTest,
     ]
   );
-
-  const mountedRef = useRef(false);
-  useEffect(() => {
-    if (!mountedRef.current) {
-      mountedRef.current = true;
-      return;
-    }
-    if (currentRecord?.state === 'In review' || currentRecord?.state === 'Approved') return;
-    if (!source.trim() && !name.trim() && !draftId) return;
-
-    setLibrarySaveStatus({ state: 'saving' });
-    const t = window.setTimeout(() => {
-      const res = saveBenchmarkDraft(buildPayload(), draftId, step as 1 | 2 | 3 | 4);
-      if (res.ok && res.benchmarkId && !draftId) {
-        setDraftId(res.benchmarkId);
-      }
-    }, 350);
-    return () => window.clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    source,
-    name,
-    testId,
-    measureKey,
-    criterionId,
-    form,
-    cutoffDirection,
-    effectiveFrom,
-    hiddenFromAthletes,
-    rows,
-    step,
-  ]);
-
-  const handleTestChange = (nextTestId: string) => {
-    setTestId(nextTestId);
-    setMeasureKey('main');
-    const nextTest = libraryTests.find((t) => t.id === nextTestId);
-    if (nextTest?.domain === 'Body composition') {
-      setHiddenFromAthletes(true);
-    }
-    if (nextTest?.type === 'Rating') {
-      setCriterionId('overall-avg');
-    }
-  };
 
   const handleFormChange = (nextForm: BenchmarkForm) => {
     setForm(nextForm);
@@ -235,13 +228,29 @@ export function BenchmarkBuilderPage({
             ? r.bands && r.bands.length >= 2
               ? r.bands
               : [
-                  { label: 'Developing', min: 0, max: 49.9 },
-                  { label: 'Proficient', min: 50, max: 74.9 },
-                  { label: 'Elite', min: 75, max: 100 },
+                  { label: 'Developing', order: 1, min: 0, max: 49.9, minInclusive: true, maxInclusive: true },
+                  { label: 'Proficient', order: 2, min: 50, max: 74.9, minInclusive: true, maxInclusive: true },
+                  { label: 'Elite', order: 3, min: 75, max: 100, minInclusive: true, maxInclusive: true },
                 ]
             : undefined,
       }))
     );
+  };
+
+  const handleTestChange = (nextTestId: string) => {
+    setTestId(nextTestId);
+    setMeasureKey('main');
+    const nextTest = libraryTests.find((t) => t.id === nextTestId);
+    if (nextTest?.domain === 'Body composition') {
+      setHiddenFromAthletes(true);
+    }
+    if (nextTest?.type === 'Rating') {
+      setCriterionId('overall-avg');
+    }
+    const nextAllowed = getAllowedBenchmarkForms(nextTest);
+    if (!nextAllowed.includes(form)) {
+      handleFormChange(nextAllowed[0] ?? 'Bands');
+    }
   };
 
   const validateStep = (targetStep: number): boolean => {
@@ -249,7 +258,8 @@ export function BenchmarkBuilderPage({
       buildPayload(),
       libraryBenchmarks,
       todayDate,
-      draftId
+      draftId,
+      selectedTest
     );
     let stepErrs = allErrs;
     if (targetStep === 1) {
@@ -257,7 +267,9 @@ export function BenchmarkBuilderPage({
         (e) =>
           e.field === 'benchmark-source' ||
           e.field === 'benchmark-name' ||
-          e.field === 'benchmark-test'
+          e.field === 'benchmark-test' ||
+          e.field === 'benchmark-form' ||
+          e.field === 'benchmark-effective-to'
       );
     } else if (targetStep === 2) {
       stepErrs = allErrs.filter(
@@ -298,7 +310,8 @@ export function BenchmarkBuilderPage({
       buildPayload(),
       libraryBenchmarks,
       todayDate,
-      draftId
+      draftId,
+      selectedTest
     );
     setErrors(allErrs);
     if (allErrs.length > 0) {
@@ -407,8 +420,8 @@ export function BenchmarkBuilderPage({
   return (
     <div className="space-y-4">
       <PageHeader
-        title={existing ? `Edit Benchmark · ${existing.name}` : 'Create Benchmark'}
-        subtitle="Demo data · Set source, target measure, non-overlapping demographic rows, and submit for Admin approval."
+        title={existing ? `Edit Benchmark · ${existing.name}` : 'New benchmark'}
+        subtitle="Demo data · Set source, target measure, non-overlapping demographic rows, and send for Admin approval."
         backLabel="Back to Benchmarks"
         onBack={onClose}
         actions={
@@ -465,6 +478,13 @@ export function BenchmarkBuilderPage({
                 placeholder="e.g., Apex HPC Reference Cohort 2026 (Demo data)"
                 className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-800"
               />
+              {errors
+                .filter((e) => e.field === 'benchmark-source')
+                .map((e, i) => (
+                  <p key={i} className="text-[11px] text-rose-600 dark:text-rose-400">
+                    {e.message}
+                  </p>
+                ))}
             </div>
 
             <div className="space-y-1">
@@ -478,6 +498,13 @@ export function BenchmarkBuilderPage({
                 placeholder="e.g., CMJ Senior Bands (Demo data)"
                 className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-800"
               />
+              {errors
+                .filter((e) => e.field === 'benchmark-name')
+                .map((e, i) => (
+                  <p key={i} className="text-[11px] text-rose-600 dark:text-rose-400">
+                    {e.message}
+                  </p>
+                ))}
             </div>
 
             <div className="space-y-1">
@@ -496,6 +523,13 @@ export function BenchmarkBuilderPage({
                   </option>
                 ))}
               </select>
+              {errors
+                .filter((e) => e.field === 'benchmark-test')
+                .map((e, i) => (
+                  <p key={i} className="text-[11px] text-rose-600 dark:text-rose-400">
+                    {e.message}
+                  </p>
+                ))}
             </div>
 
             {selectedTest && (
@@ -537,21 +571,38 @@ export function BenchmarkBuilderPage({
             )}
 
             <div className="space-y-1">
-              <label className="font-medium">Benchmark form *</label>
+              <label htmlFor="benchmark-form" className="font-medium">
+                Benchmark form *
+              </label>
               <select
+                id="benchmark-form"
                 value={form}
                 onChange={(e) => handleFormChange(e.target.value as BenchmarkForm)}
                 className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 dark:border-slate-700 dark:bg-slate-800"
               >
-                <option value="Bands">Bands</option>
-                <option value="Cut-off">Cut-off</option>
-                <option value="Target range">Target range</option>
+                {allowedForms.map((f) => (
+                  <option key={f} value={f}>
+                    {f}
+                  </option>
+                ))}
               </select>
+              {selectedTest && allowedForms.length < 3 && (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {selectedTest.type} tests allow {allowedForms.join(' or ')} only.
+                </p>
+              )}
+              {errors
+                .filter((e) => e.field === 'benchmark-form')
+                .map((e, i) => (
+                  <p key={i} className="text-[11px] text-rose-600 dark:text-rose-400">
+                    {e.message}
+                  </p>
+                ))}
             </div>
 
             {form === 'Cut-off' && (
               <div className="space-y-1">
-                <label className="font-medium">Cut-off direction</label>
+                <label className="font-medium">Default cut-off direction</label>
                 <select
                   value={cutoffDirection}
                   onChange={(e) => setCutoffDirection(e.target.value as 'At least' | 'At most')}
@@ -581,7 +632,47 @@ export function BenchmarkBuilderPage({
               ))}
             </div>
 
-            <div className="flex items-center gap-2 pt-4">
+            <div className="space-y-1">
+              <label htmlFor="benchmark-effective-to" className="font-medium">
+                Effective to (optional)
+              </label>
+              <input
+                id="benchmark-effective-to"
+                type="date"
+                value={effectiveTo}
+                onChange={(e) => setEffectiveTo(e.target.value)}
+                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-800"
+              />
+              {errors
+                .filter((e) => e.field === 'benchmark-effective-to')
+                .map((e, i) => (
+                  <p key={i} className="text-[11px] text-rose-600 dark:text-rose-400">
+                    {e.message}
+                  </p>
+                ))}
+            </div>
+
+            <div className="space-y-1">
+              <label className="font-medium">Purpose (optional)</label>
+              <input
+                value={purpose}
+                onChange={(e) => setPurpose(e.target.value)}
+                placeholder="e.g., National squad selection & profiling"
+                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-800"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="font-medium">Age rule (optional)</label>
+              <input
+                value={ageRule}
+                onChange={(e) => setAgeRule(e.target.value)}
+                placeholder="e.g., Age on test date"
+                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-800"
+              />
+            </div>
+
+            <div className="flex items-center gap-2 pt-2 md:col-span-2">
               <input
                 id="bm-hidden-athletes"
                 type="checkbox"
@@ -829,8 +920,23 @@ export function BenchmarkBuilderPage({
                     {form === 'Cut-off' && (
                       <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                         <div className="space-y-1">
+                          <label className="text-[11px] font-medium">Row direction</label>
+                          <select
+                            value={row.cutoffDirection ?? cutoffDirection}
+                            onChange={(e) =>
+                              updateRow(idx, {
+                                cutoffDirection: e.target.value as 'At least' | 'At most',
+                              })
+                            }
+                            className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-900"
+                          >
+                            <option value="At least">At least (≥ value)</option>
+                            <option value="At most">At most (≤ value)</option>
+                          </select>
+                        </div>
+                        <div className="space-y-1">
                           <label className="text-[11px] font-medium">
-                            Cut-off ({cutoffDirection}, {measureUnit || 'unit'})
+                            Cut-off ({row.cutoffDirection ?? cutoffDirection}, {measureUnit || 'unit'})
                           </label>
                           <input
                             type="number"
@@ -888,7 +994,7 @@ export function BenchmarkBuilderPage({
                       <div className="space-y-2">
                         <div className="flex items-center justify-between">
                           <span className="text-[11px] font-medium">
-                            Bands ({measureUnit || 'unit'})
+                            Bands ({measureUnit || 'unit'}) · Order 1 = lowest level
                           </span>
                           <Button
                             type="button"
@@ -897,7 +1003,17 @@ export function BenchmarkBuilderPage({
                             className="h-7 text-[11px]"
                             onClick={() =>
                               updateRow(idx, {
-                                bands: [...(row.bands ?? []), { label: '', min: undefined, max: undefined }],
+                                bands: [
+                                  ...(row.bands ?? []),
+                                  {
+                                    label: '',
+                                    order: (row.bands ?? []).length + 1,
+                                    min: undefined,
+                                    max: undefined,
+                                    minInclusive: true,
+                                    maxInclusive: true,
+                                  },
+                                ],
                               })
                             }
                           >
@@ -907,13 +1023,39 @@ export function BenchmarkBuilderPage({
                         </div>
                         <div className="space-y-1.5">
                           {(row.bands ?? []).map((b, bIdx) => (
-                            <div key={bIdx} className="grid grid-cols-12 gap-2 items-center">
+                            <div key={bIdx} className="grid grid-cols-12 gap-1.5 items-center">
+                              <input
+                                type="number"
+                                min={1}
+                                step={1}
+                                value={b.order ?? bIdx + 1}
+                                onChange={(e) =>
+                                  updateBand(idx, bIdx, {
+                                    order: e.target.value === '' ? undefined : Number(e.target.value),
+                                  })
+                                }
+                                title="Order (1 is lowest level)"
+                                aria-label="Band order"
+                                className="col-span-1 rounded-lg border border-slate-200 bg-white px-1.5 py-1 text-center font-mono tabular-nums dark:border-slate-700 dark:bg-slate-900"
+                              />
                               <input
                                 value={b.label}
                                 onChange={(e) => updateBand(idx, bIdx, { label: e.target.value })}
                                 placeholder="Band label"
-                                className="col-span-5 rounded-lg border border-slate-200 bg-white px-2 py-1 dark:border-slate-700 dark:bg-slate-900"
+                                className="col-span-4 rounded-lg border border-slate-200 bg-white px-2 py-1 dark:border-slate-700 dark:bg-slate-900"
                               />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateBand(idx, bIdx, {
+                                    minInclusive: b.minInclusive === false ? true : false,
+                                  })
+                                }
+                                title="Toggle min inclusivity (≥ vs >)"
+                                className="col-span-1 rounded border border-slate-200 bg-white px-1 py-1 text-[11px] font-mono dark:border-slate-700 dark:bg-slate-900 cursor-pointer"
+                              >
+                                {b.minInclusive === false ? '>' : '≥'}
+                              </button>
                               <input
                                 type="number"
                                 step="any"
@@ -924,8 +1066,20 @@ export function BenchmarkBuilderPage({
                                   })
                                 }
                                 placeholder="Min"
-                                className="col-span-3 rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono tabular-nums dark:border-slate-700 dark:bg-slate-900"
+                                className="col-span-2 rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono tabular-nums dark:border-slate-700 dark:bg-slate-900"
                               />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateBand(idx, bIdx, {
+                                    maxInclusive: b.maxInclusive === false ? true : false,
+                                  })
+                                }
+                                title="Toggle max inclusivity (≤ vs <)"
+                                className="col-span-1 rounded border border-slate-200 bg-white px-1 py-1 text-[11px] font-mono dark:border-slate-700 dark:bg-slate-900 cursor-pointer"
+                              >
+                                {b.maxInclusive === false ? '<' : '≤'}
+                              </button>
                               <input
                                 type="number"
                                 step="any"
@@ -936,7 +1090,7 @@ export function BenchmarkBuilderPage({
                                   })
                                 }
                                 placeholder="Max"
-                                className="col-span-3 rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono tabular-nums dark:border-slate-700 dark:bg-slate-900"
+                                className="col-span-2 rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono tabular-nums dark:border-slate-700 dark:bg-slate-900"
                               />
                               <button
                                 type="button"
@@ -1053,11 +1207,14 @@ export function BenchmarkBuilderPage({
                         </td>
                         <td className="px-3 py-2 font-mono tabular-nums">
                           {form === 'Cut-off'
-                            ? `${cutoffDirection} ${r.cutoffValue} ${measureUnit}`
+                            ? `${r.cutoffDirection ?? cutoffDirection} ${r.cutoffValue} ${measureUnit}`
                             : form === 'Target range'
                             ? `${r.targetMin}–${r.targetMax} ${measureUnit}`
                             : (r.bands ?? [])
-                                .map((b) => `${b.label}: ${b.min ?? '—'}–${b.max ?? '—'}`)
+                                .map(
+                                  (b, i) =>
+                                    `#${b.order ?? i + 1} ${b.label}: ${b.minInclusive === false ? '>' : '≥'}${b.min ?? '—'} to ${b.maxInclusive === false ? '<' : '≤'}${b.max ?? '—'}`
+                                )
                                 .join(' · ')}
                         </td>
                       </tr>
@@ -1068,9 +1225,90 @@ export function BenchmarkBuilderPage({
             }
           />
 
+          {/* Sample athlete + value live tester */}
+          {(() => {
+            const sampleAth =
+              activeDemoAthletes.find((a) => a.id === sampleAthleteId) ?? activeDemoAthletes[0];
+            const parsedSampleVal =
+              sampleValueRaw.trim() === '' ? undefined : Number(sampleValueRaw);
+            const sampleEval =
+              sampleAth && parsedSampleVal !== undefined && Number.isFinite(parsedSampleVal)
+                ? evaluateSampleAgainstBenchmark({
+                    finalValue: parsedSampleVal,
+                    sport: sampleAth.mainSport,
+                    gender: sampleAth.gender,
+                    age: sampleAth.age,
+                    weightClass: sampleAth.sportDetails?.find(
+                      (d) => d.sport === sampleAth.mainSport
+                    )?.weightClass,
+                    event: sampleAth.sportDetails?.find(
+                      (d) => d.sport === sampleAth.mainSport
+                    )?.position,
+                    benchmark: {
+                      id: draftId ?? 'preview',
+                      form,
+                      cutoffDirection,
+                      rows,
+                    },
+                    test: selectedTest,
+                  })
+                : null;
+            return (
+              <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3 dark:border-slate-800 dark:bg-slate-900">
+                <div className="font-semibold text-slate-900 dark:text-slate-100">
+                  Sample athlete + value evaluation
+                </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-medium">Sample athlete</label>
+                    <select
+                      value={sampleAth?.id ?? ''}
+                      onChange={(e) => setSampleAthleteId(e.target.value)}
+                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-800"
+                    >
+                      {activeDemoAthletes.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name} ({a.mainSport}, {a.gender}, {a.age}y)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-medium">
+                      Sample result ({measureUnit || 'value'})
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      value={sampleValueRaw}
+                      onChange={(e) => setSampleValueRaw(e.target.value)}
+                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono tabular-nums dark:border-slate-700 dark:bg-slate-800"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="text-[11px] font-medium">Evaluated outcome</div>
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 font-medium text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100">
+                      {sampleEval ? sampleEval.level : 'Enter a numeric value'}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
+          {liveValidation.errors.length > 0 && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-rose-900 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200">
+              {liveValidation.errors.length} issue{liveValidation.errors.length > 1 ? 's' : ''} must be resolved before sending for approval.
+            </div>
+          )}
+
           <div className="flex justify-end">
-            <Button type="button" onClick={handleSubmitForReview}>
-              Submit for review
+            <Button
+              type="button"
+              disabled={liveValidation.errors.length > 0}
+              onClick={handleSubmitForReview}
+            >
+              Send for approval
             </Button>
           </div>
         </div>
@@ -1164,7 +1402,7 @@ export function BenchmarkBuilderPage({
         }}
         leftActions={
           <Button type="button" variant="outline" size="sm" onClick={handleSaveAndExit}>
-            Save and exit
+            Save draft
           </Button>
         }
         rightActions={

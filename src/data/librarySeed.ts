@@ -30,7 +30,7 @@ export function createLibrarySeedData(
   athletes: Athlete[] = [],
   todayDate = '2026-11-24'
 ): LibrarySeedData {
-  // 1. 15 Built-in tests ("Content not yet written" for instructions)
+  // 1. Exact 15 Fit India Built-in tests ("Content not yet written" for full instructions & safety note)
   const builtInSpecs: Array<{
     id: string;
     name: string;
@@ -42,13 +42,20 @@ export function createLibrarySeedData(
     decimals: 0 | 1 | 2 | 3;
     attempts: number;
     countingRule: LibraryTest['countingRule'];
+    validMin?: number;
+    validMax?: number;
     ageMin?: number;
     ageMax?: number;
+    sides?: LibraryTest['sides'];
     bodyMeasureMethod?: LibraryTest['bodyMeasureMethod'];
+    anthropometryGroup?: LibraryTest['anthropometryGroup'];
+    negAllowed?: boolean;
+    minSecEntry?: boolean;
+    methodBrief: string;
   }> = [
     {
       id: 'bi-height',
-      name: 'Standing Height',
+      name: 'Height',
       type: 'Body measure',
       quality: 'Stature',
       domain: 'Body composition',
@@ -57,11 +64,15 @@ export function createLibrarySeedData(
       decimals: 1,
       attempts: 2,
       countingRule: 'Average',
+      validMin: 80,
+      validMax: 240,
       bodyMeasureMethod: 'Stadiometer / Scale',
+      anthropometryGroup: 'Body size',
+      methodBrief: 'Standing height against stadiometer.',
     },
     {
       id: 'bi-mass',
-      name: 'Body Mass',
+      name: 'Body mass',
       type: 'Body measure',
       quality: 'Body mass',
       domain: 'Body composition',
@@ -70,11 +81,15 @@ export function createLibrarySeedData(
       decimals: 1,
       attempts: 1,
       countingRule: 'Last',
+      validMin: 15,
+      validMax: 200,
       bodyMeasureMethod: 'Stadiometer / Scale',
+      anthropometryGroup: 'Body size',
+      methodBrief: 'Body weight on calibrated scale.',
     },
     {
       id: 'bi-bmi',
-      name: 'Body Mass Index (BMI)',
+      name: 'Body mass index',
       type: 'Body measure',
       quality: 'Body mass index',
       domain: 'Body composition',
@@ -83,37 +98,32 @@ export function createLibrarySeedData(
       decimals: 1,
       attempts: 1,
       countingRule: 'Last',
+      validMin: 10,
+      validMax: 50,
       bodyMeasureMethod: 'Stadiometer / Scale',
+      anthropometryGroup: 'Body size',
+      methodBrief: 'Calculated body mass divided by stature squared.',
     },
     {
-      id: 'bi-waist',
-      name: 'Waist Circumference',
-      type: 'Body measure',
-      quality: 'Central girth',
-      domain: 'Body composition',
-      unit: 'cm',
-      direction: 'No direction',
-      decimals: 1,
+      id: 'bi-plate-tap',
+      name: 'Plate tapping',
+      type: 'Time',
+      quality: 'Upper-limb speed and coordination',
+      domain: 'Speed & Agility',
+      unit: 's',
+      direction: 'Lower is better',
+      decimals: 2,
       attempts: 2,
-      countingRule: 'Average',
-      bodyMeasureMethod: 'Tape measure',
-    },
-    {
-      id: 'bi-hip',
-      name: 'Hip Circumference',
-      type: 'Body measure',
-      quality: 'Pelvic girth',
-      domain: 'Body composition',
-      unit: 'cm',
-      direction: 'No direction',
-      decimals: 1,
-      attempts: 2,
-      countingRule: 'Average',
-      bodyMeasureMethod: 'Tape measure',
+      countingRule: 'Best',
+      validMin: 4,
+      validMax: 60,
+      ageMin: 5,
+      ageMax: 18,
+      methodBrief: 'Alternate disc taps over 25 cycles.',
     },
     {
       id: 'bi-flamingo',
-      name: 'Flamingo Balance Test',
+      name: 'Flamingo balance',
       type: 'Count',
       quality: 'Static balance',
       domain: 'Flexibility & Mobility',
@@ -122,82 +132,32 @@ export function createLibrarySeedData(
       decimals: 0,
       attempts: 2,
       countingRule: 'Best',
+      validMin: 0,
+      validMax: 30,
       ageMin: 5,
       ageMax: 8,
-    },
-    {
-      id: 'bi-plate-tap',
-      name: 'Plate Tapping Test',
-      type: 'Time',
-      quality: 'Upper-limb coordination speed',
-      domain: 'Speed & Agility',
-      unit: 's',
-      direction: 'Lower is better',
-      decimals: 2,
-      attempts: 2,
-      countingRule: 'Best',
-      ageMin: 5,
-      ageMax: 18,
-    },
-    {
-      id: 'bi-sit-reach',
-      name: 'Sit and Reach',
-      type: 'Distance or height',
-      quality: 'Hamstring & lumbar flexibility',
-      domain: 'Flexibility & Mobility',
-      unit: 'cm',
-      direction: 'Higher is better',
-      decimals: 1,
-      attempts: 3,
-      countingRule: 'Best',
-      ageMin: 9,
-      ageMax: 18,
-    },
-    {
-      id: 'bi-50m-dash',
-      name: '50m Standing Start Dash',
-      type: 'Time',
-      quality: 'Linear sprint speed',
-      domain: 'Speed & Agility',
-      unit: 's',
-      direction: 'Lower is better',
-      decimals: 2,
-      attempts: 2,
-      countingRule: 'Best',
-      ageMin: 9,
-      ageMax: 18,
-    },
-    {
-      id: 'bi-600m-run',
-      name: '600m Run / Walk',
-      type: 'Time',
-      quality: 'Cardiorespiratory endurance',
-      domain: 'Endurance',
-      unit: 's',
-      direction: 'Lower is better',
-      decimals: 1,
-      attempts: 1,
-      countingRule: 'Last',
-      ageMin: 9,
-      ageMax: 18,
+      methodBrief: 'Single-leg beam balance falls within 60 s.',
     },
     {
       id: 'bi-partial-curl',
-      name: 'Partial Curl-Up',
+      name: 'Partial curl-up, 30 s',
       type: 'Count',
-      quality: 'Core muscular endurance',
+      quality: 'Abdominal muscular endurance',
       domain: 'Strength & Power',
       unit: 'reps',
       direction: 'Higher is better',
       decimals: 0,
       attempts: 1,
       countingRule: 'Last',
+      validMin: 0,
+      validMax: 100,
       ageMin: 9,
       ageMax: 18,
+      methodBrief: 'Supine partial trunk curls completed in 30 s.',
     },
     {
-      id: 'bi-pushups',
-      name: 'Push-Ups (Standard / Modified)',
+      id: 'bi-pushup-full',
+      name: 'Push-up (full)',
       type: 'Count',
       quality: 'Upper-body muscular endurance',
       domain: 'Strength & Power',
@@ -206,44 +166,146 @@ export function createLibrarySeedData(
       decimals: 0,
       attempts: 1,
       countingRule: 'Last',
+      validMin: 0,
+      validMax: 150,
       ageMin: 9,
       ageMax: 18,
+      methodBrief: 'Full plank-position push-ups to fatigue or cadence.',
     },
     {
-      id: 'bi-broad-jump',
-      name: 'Standing Broad Jump',
-      type: 'Distance or height',
-      quality: 'Horizontal lower-body power',
+      id: 'bi-pushup-knees',
+      name: 'Push-up (knees down)',
+      type: 'Count',
+      quality: 'Upper-body muscular endurance (modified)',
       domain: 'Strength & Power',
+      unit: 'reps',
+      direction: 'Higher is better',
+      decimals: 0,
+      attempts: 1,
+      countingRule: 'Last',
+      validMin: 0,
+      validMax: 150,
+      ageMin: 9,
+      ageMax: 18,
+      methodBrief: 'Modified knees-down push-ups to fatigue or cadence.',
+    },
+    {
+      id: 'bi-sit-reach',
+      name: 'Sit and reach (box)',
+      type: 'Distance or height',
+      quality: 'Hamstring and lower-back flexibility',
+      domain: 'Flexibility & Mobility',
       unit: 'cm',
       direction: 'Higher is better',
       decimals: 1,
       attempts: 3,
       countingRule: 'Best',
+      validMin: -30,
+      validMax: 50,
+      negAllowed: true,
+      ageMin: 9,
+      ageMax: 18,
+      methodBrief: 'Seated forward reach on box scale (negatives allowed).',
     },
     {
-      id: 'bi-shuttle-20m',
-      name: '20m Multi-Stage Shuttle Run',
-      type: 'Count',
-      quality: 'Aerobic capacity',
-      domain: 'Endurance',
-      unit: 'shuttles',
-      direction: 'Higher is better',
-      decimals: 0,
-      attempts: 1,
-      countingRule: 'Last',
-    },
-    {
-      id: 'bi-handgrip',
-      name: 'Handgrip Isometric Strength',
-      type: 'Load',
-      quality: 'Grip strength',
-      domain: 'Strength & Power',
-      unit: 'kg',
+      id: 'bi-v-sit-reach',
+      name: 'V sit and reach',
+      type: 'Distance or height',
+      quality: 'Hamstring and lower-back flexibility',
+      domain: 'Flexibility & Mobility',
+      unit: 'cm',
       direction: 'Higher is better',
       decimals: 1,
       attempts: 3,
       countingRule: 'Best',
+      validMin: -30,
+      validMax: 50,
+      negAllowed: true,
+      ageMin: 9,
+      ageMax: 18,
+      methodBrief: 'Seated V-stance reach along floor baseline (negatives allowed).',
+    },
+    {
+      id: 'bi-50m-dash',
+      name: '50 m dash',
+      type: 'Time',
+      quality: 'Linear sprint speed',
+      domain: 'Speed & Agility',
+      unit: 's',
+      direction: 'Lower is better',
+      decimals: 2,
+      attempts: 2,
+      countingRule: 'Best',
+      validMin: 4.5,
+      validMax: 20,
+      ageMin: 9,
+      ageMax: 18,
+      methodBrief: '50 m standing start sprint.',
+    },
+    {
+      id: 'bi-600m-run',
+      name: '600 m run or walk',
+      type: 'Time',
+      quality: 'Cardiorespiratory endurance',
+      domain: 'Endurance',
+      unit: 's',
+      direction: 'Lower is better',
+      decimals: 1,
+      attempts: 1,
+      countingRule: 'Last',
+      validMin: 60,
+      validMax: 600,
+      minSecEntry: true,
+      ageMin: 9,
+      ageMax: 18,
+      methodBrief: '600 m run or walk with minute:second entry.',
+    },
+    {
+      id: 'bi-2km-run',
+      name: '2 km run or walk',
+      type: 'Time',
+      quality: 'Aerobic endurance',
+      domain: 'Endurance',
+      unit: 's',
+      direction: 'Lower is better',
+      decimals: 1,
+      attempts: 1,
+      countingRule: 'Last',
+      validMin: 240,
+      validMax: 1800,
+      minSecEntry: true,
+      methodBrief: '2 km run or walk with minute:second entry.',
+    },
+    {
+      id: 'bi-boat-pose',
+      name: 'Boat pose hold',
+      type: 'Time',
+      quality: 'Core stability and balance',
+      domain: 'Flexibility & Mobility',
+      unit: 's',
+      direction: 'Higher is better',
+      decimals: 1,
+      attempts: 2,
+      countingRule: 'Best',
+      validMin: 0,
+      validMax: 300,
+      methodBrief: 'For visual impairment · timed seated V-hold.',
+    },
+    {
+      id: 'bi-tree-pose',
+      name: 'Tree pose hold, each side',
+      type: 'Time',
+      quality: 'Unilateral static balance',
+      domain: 'Flexibility & Mobility',
+      unit: 's',
+      direction: 'Higher is better',
+      decimals: 1,
+      attempts: 2,
+      countingRule: 'Best',
+      validMin: 0,
+      validMax: 300,
+      sides: 'Left & Right',
+      methodBrief: 'For visual impairment · Left & Right single-leg hold.',
     },
   ];
 
@@ -251,6 +313,8 @@ export function createLibrarySeedData(
     id: spec.id,
     name: spec.name,
     origin: 'Built-in',
+    sourceLabel: 'Fit India',
+    methodBrief: spec.methodBrief,
     isTemplate: false,
     type: spec.type,
     quality: spec.quality,
@@ -258,13 +322,18 @@ export function createLibrarySeedData(
     sports: [],
     unit: spec.unit,
     direction: spec.direction,
+    validMin: spec.validMin,
+    validMax: spec.validMax,
+    negAllowed: spec.negAllowed,
+    minSecEntry: spec.minSecEntry,
     decimals: spec.decimals,
     attempts: spec.attempts,
     countingRule: spec.countingRule,
     instructions: 'Content not yet written',
     bodyMeasureMethod: spec.bodyMeasureMethod,
+    anthropometryGroup: spec.anthropometryGroup,
     extraMeasures: [],
-    sides: spec.id === 'bi-handgrip' ? 'Left & Right' : 'None',
+    sides: spec.sides ?? 'None',
     calculationType: 'None',
     ageMin: spec.ageMin,
     ageMax: spec.ageMax,
@@ -273,7 +342,7 @@ export function createLibrarySeedData(
     collaboratorIds: [],
     version: 1,
     createdById: 'system',
-    createdByName: 'Built-in Library',
+    createdByName: 'Fit India',
     createdAt: SEED_TS,
     updatedAt: SEED_TS,
     audit: [],
@@ -752,6 +821,7 @@ export function createLibrarySeedData(
       attempts: 2,
       countingRule: 'Average',
       bodyMeasureMethod: 'Skinfolds',
+      anthropometryGroup: 'Skinfolds',
       instructions:
         'Measure triceps, subscapular, biceps, supraspinale, abdominal, front thigh, and medial calf on right side using calibrated Harpenden calipers.',
       equipment: 'Harpenden skinfold caliper',
@@ -760,13 +830,13 @@ export function createLibrarySeedData(
       calculationType: 'Sum',
       state: 'Ready',
       enabled: true,
+      hasResults: true,
       collaboratorIds: ['user-nutri'],
       validatorId: 'user-anil',
       validatedById: 'user-anil',
       validatedByName: 'Anil Verma',
       validatedAt: '2026-11-20T11:00',
       selfValidated: false,
-      hasResults: false,
       version: 1,
       createdById: 'user-nutri',
       createdByName: 'Nandini Iyer',
@@ -780,7 +850,7 @@ export function createLibrarySeedData(
       origin: 'Custom',
       isTemplate: false,
       copiedFromId: 'bi-mass',
-      copiedFromName: 'Body Mass',
+      copiedFromName: 'Body mass',
       type: 'Body measure',
       quality: 'Body mass',
       domain: 'Body composition',
@@ -793,6 +863,7 @@ export function createLibrarySeedData(
       attempts: 1,
       countingRule: 'Last',
       bodyMeasureMethod: 'Stadiometer / Scale',
+      anthropometryGroup: 'Body size',
       instructions:
         'Morning post-void weigh-in in light training attire on calibrated digital scale.',
       equipment: 'Calibrated Seca floor scale',
@@ -813,6 +884,201 @@ export function createLibrarySeedData(
       createdByName: 'Nandini Iyer',
       createdAt: '2026-11-15T08:00',
       updatedAt: '2026-11-18T08:30',
+      audit: [],
+    },
+    {
+      id: 'test-org-height',
+      name: 'Standing Height (Stadiometer)',
+      origin: 'Custom',
+      isTemplate: false,
+      copiedFromId: 'bi-height',
+      copiedFromName: 'Height',
+      type: 'Body measure',
+      quality: 'Stature',
+      domain: 'Body composition',
+      sports: ['Football', 'Badminton', 'Athletics', 'Weightlifting'],
+      unit: 'cm',
+      direction: 'No direction',
+      validMin: 120,
+      validMax: 225,
+      decimals: 1,
+      attempts: 2,
+      countingRule: 'Average',
+      bodyMeasureMethod: 'Stadiometer / Scale',
+      anthropometryGroup: 'Body size',
+      instructions:
+        'Barefoot standing stature measured at full inspiration with head in Frankfort plane.',
+      equipment: 'Wall-mounted stadiometer',
+      extraMeasures: [],
+      sides: 'None',
+      calculationType: 'None',
+      state: 'Ready',
+      enabled: true,
+      hasResults: true,
+      collaboratorIds: ['user-nutri'],
+      validatorId: 'user-anil',
+      validatedById: 'user-anil',
+      validatedByName: 'Anil Verma',
+      validatedAt: '2026-11-18T08:40',
+      selfValidated: false,
+      version: 1,
+      createdById: 'user-nutri',
+      createdByName: 'Nandini Iyer',
+      createdAt: '2026-11-15T08:15',
+      updatedAt: '2026-11-18T08:40',
+      audit: [],
+    },
+    {
+      id: 'test-org-dexa',
+      name: 'DEXA Body Composition (HPC)',
+      origin: 'Custom',
+      isTemplate: false,
+      copiedFromId: 'tpl-dexa',
+      copiedFromName: 'DEXA Body Composition (Template)',
+      type: 'Body measure',
+      quality: 'Whole-body fat & fat-free mass',
+      domain: 'Body composition',
+      sports: ['Badminton', 'Football', 'Athletics', 'Weightlifting'],
+      unit: '%',
+      direction: 'No direction',
+      validMin: 4,
+      validMax: 45,
+      decimals: 1,
+      attempts: 1,
+      countingRule: 'Last',
+      bodyMeasureMethod: 'DEXA',
+      anthropometryGroup: 'Body size',
+      mainMeasureName: 'Body fat %',
+      extraMeasures: [
+        {
+          id: 'em-dexa-fat',
+          name: 'Fat mass',
+          unit: 'kg',
+          direction: 'No direction',
+          validMin: 2,
+          validMax: 60,
+          decimals: 1,
+        },
+        {
+          id: 'em-dexa-ffm',
+          name: 'Fat-free mass',
+          unit: 'kg',
+          direction: 'No direction',
+          validMin: 25,
+          validMax: 120,
+          decimals: 1,
+        },
+      ],
+      instructions:
+        'Morning fasted whole-body fan-beam DEXA scan after hydration check and voiding.',
+      equipment: 'Calibrated DEXA scanner',
+      sides: 'None',
+      calculationType: 'Fat mass & FFM',
+      state: 'Ready',
+      enabled: true,
+      hasResults: true,
+      collaboratorIds: ['user-nutri'],
+      validatorId: 'user-anil',
+      validatedById: 'user-anil',
+      validatedByName: 'Anil Verma',
+      validatedAt: '2026-11-18T09:10',
+      selfValidated: false,
+      version: 1,
+      createdById: 'user-nutri',
+      createdByName: 'Nandini Iyer',
+      createdAt: '2026-11-15T08:40',
+      updatedAt: '2026-11-18T09:10',
+      audit: [],
+    },
+    {
+      id: 'test-org-girths',
+      name: 'Relaxed Arm & Waist Girth (ISAK)',
+      origin: 'Custom',
+      isTemplate: false,
+      type: 'Body measure',
+      quality: 'Limb and trunk girths',
+      domain: 'Body composition',
+      sports: ['Badminton', 'Football', 'Athletics', 'Weightlifting'],
+      unit: 'cm',
+      direction: 'No direction',
+      validMin: 18,
+      validMax: 140,
+      decimals: 1,
+      attempts: 2,
+      countingRule: 'Average',
+      bodyMeasureMethod: 'Tape measure',
+      anthropometryGroup: 'Girths',
+      mainMeasureName: 'Waist girth',
+      extraMeasures: [
+        {
+          id: 'em-girth-arm',
+          name: 'Relaxed arm girth',
+          unit: 'cm',
+          direction: 'No direction',
+          validMin: 15,
+          validMax: 60,
+          decimals: 1,
+        },
+      ],
+      instructions:
+        'Standard ISAK non-stretch anthropometric tape at narrowest waist and mid-acromiale-radiale landmark.',
+      equipment: 'Lufkin anthropometric tape',
+      sides: 'None',
+      calculationType: 'None',
+      state: 'Ready',
+      enabled: true,
+      hasResults: true,
+      collaboratorIds: ['user-nutri'],
+      validatorId: 'user-anil',
+      validatedById: 'user-anil',
+      validatedByName: 'Anil Verma',
+      validatedAt: '2026-11-18T09:20',
+      selfValidated: false,
+      version: 1,
+      createdById: 'user-nutri',
+      createdByName: 'Nandini Iyer',
+      createdAt: '2026-11-15T09:00',
+      updatedAt: '2026-11-18T09:20',
+      audit: [],
+    },
+    {
+      id: 'test-org-breadth',
+      name: 'Femur Biepicondylar Breadth',
+      origin: 'Custom',
+      isTemplate: false,
+      type: 'Body measure',
+      quality: 'Skeletal frame breadth',
+      domain: 'Body composition',
+      sports: ['Weightlifting', 'Athletics', 'Badminton', 'Football'],
+      unit: 'cm',
+      direction: 'No direction',
+      validMin: 5,
+      validMax: 16,
+      decimals: 1,
+      attempts: 2,
+      countingRule: 'Average',
+      bodyMeasureMethod: 'Tape measure',
+      anthropometryGroup: 'Breadths',
+      instructions:
+        'Seated 90° knee flexion; measure widest distance between medial and lateral femoral epicondyles with small bone caliper.',
+      equipment: 'Small sliding bone caliper',
+      extraMeasures: [],
+      sides: 'None',
+      calculationType: 'None',
+      state: 'Ready',
+      enabled: true,
+      hasResults: true,
+      collaboratorIds: ['user-nutri'],
+      validatorId: 'user-anil',
+      validatedById: 'user-anil',
+      validatedByName: 'Anil Verma',
+      validatedAt: '2026-11-18T09:25',
+      selfValidated: false,
+      version: 1,
+      createdById: 'user-nutri',
+      createdByName: 'Nandini Iyer',
+      createdAt: '2026-11-15T09:10',
+      updatedAt: '2026-11-18T09:25',
       audit: [],
     },
     // Draft test awaiting validation (action item for Admin / validator)
@@ -895,6 +1161,7 @@ export function createLibrarySeedData(
       name: 'Fit India 5-8',
       origin: 'Built-in',
       description: 'Built-in Fit India battery structure for ages 5–8 (Demo data).',
+      intendedGroup: 'Ages 5–8',
       sports: [],
       ageMin: 5,
       ageMax: 8,
@@ -907,7 +1174,7 @@ export function createLibrarySeedData(
       variants: [],
       overallRanking: { enabled: false, weights: {} },
       createdById: 'system',
-      createdByName: 'Built-in Library',
+      createdByName: 'Fit India',
       createdAt: SEED_TS,
       updatedAt: SEED_TS,
       audit: [],
@@ -917,6 +1184,7 @@ export function createLibrarySeedData(
       name: 'Fit India 9-18',
       origin: 'Built-in',
       description: 'Built-in Fit India battery structure for ages 9–18 (Demo data).',
+      intendedGroup: 'Ages 9–18',
       sports: [],
       ageMin: 9,
       ageMax: 18,
@@ -928,12 +1196,29 @@ export function createLibrarySeedData(
         { testId: 'bi-600m-run', station: 'Station 4' },
         { testId: 'bi-sit-reach', station: 'Station 5' },
         { testId: 'bi-partial-curl', station: 'Station 6' },
-        { testId: 'bi-pushups', station: 'Station 7' },
+        { testId: 'bi-pushup-full', station: 'Station 7', note: 'Push-up (full) or Push-up (knees down)' },
       ],
-      variants: [],
+      variants: [
+        {
+          id: 'var-fi-male',
+          label: 'Ages 9–18 Boys (Full push-up)',
+          gender: 'Male',
+          ageMin: 9,
+          ageMax: 18,
+          testIds: ['bi-bmi', 'bi-plate-tap', 'bi-50m-dash', 'bi-600m-run', 'bi-sit-reach', 'bi-partial-curl', 'bi-pushup-full'],
+        },
+        {
+          id: 'var-fi-female',
+          label: 'Ages 9–18 Girls (Modified push-up)',
+          gender: 'Female',
+          ageMin: 9,
+          ageMax: 18,
+          testIds: ['bi-bmi', 'bi-plate-tap', 'bi-50m-dash', 'bi-600m-run', 'bi-sit-reach', 'bi-partial-curl', 'bi-pushup-knees'],
+        },
+      ],
       overallRanking: { enabled: false, weights: {} },
       createdById: 'system',
-      createdByName: 'Built-in Library',
+      createdByName: 'Fit India',
       createdAt: SEED_TS,
       updatedAt: SEED_TS,
       audit: [],
@@ -942,15 +1227,16 @@ export function createLibrarySeedData(
       id: 'bat-org-speed-power',
       name: 'HPC Speed & Power Battery',
       origin: 'Custom',
-      description: 'Standard field & gym composite battery for Football and Athletics (Demo data).',
-      sports: ['Football', 'Athletics'],
+      description: 'Standard field & gym composite battery for Football, Badminton and Athletics (Demo data).',
+      intendedGroup: 'All Senior & Academy squads (15–35)',
+      sports: ['Football', 'Badminton', 'Athletics'],
       ageMin: 15,
-      ageMax: 30,
+      ageMax: 35,
       state: 'Ready',
       tests: [
-        { testId: 'test-org-cmj', station: 'Force Plate Bay' },
-        { testId: 'test-org-50m', station: 'Track Gates' },
-        { testId: 'test-org-yoyo', station: '20m Lane' },
+        { testId: 'test-org-cmj', station: 'Force Plate Bay', note: 'Main vertical jump height' },
+        { testId: 'test-org-50m', station: 'Track Gates', note: '50 m sprint time' },
+        { testId: 'test-org-yoyo', station: '20m Lane', note: 'Intermittent endurance' },
       ],
       variants: [
         {
@@ -966,7 +1252,7 @@ export function createLibrarySeedData(
           label: 'Senior Full Battery',
           gender: 'Any',
           ageMin: 18,
-          ageMax: 30,
+          ageMax: 35,
           testIds: ['test-org-cmj', 'test-org-50m', 'test-org-yoyo'],
         },
       ],
@@ -989,6 +1275,7 @@ export function createLibrarySeedData(
       name: 'Badminton Pre-Camp Screen (Draft)',
       origin: 'Custom',
       description: 'Draft battery combining court agility and flexibility.',
+      intendedGroup: 'Badminton Squad',
       sports: ['Badminton'],
       state: 'Draft',
       draftStep: 2,
@@ -1027,9 +1314,9 @@ export function createLibrarySeedData(
           ageMin: 15,
           ageMax: 17,
           bands: [
-            { label: 'Developing', min: 15, max: 35.9 },
-            { label: 'Proficient', min: 36, max: 44.9 },
-            { label: 'High Performance', min: 45, max: 85 },
+            { order: 1, label: 'Developing', min: 15, max: 35.9, minInclusive: true, maxInclusive: true },
+            { order: 2, label: 'Proficient', min: 36, max: 44.9, minInclusive: true, maxInclusive: true },
+            { order: 3, label: 'High Performance', min: 45, max: 85, minInclusive: true, maxInclusive: true },
           ],
         },
         {
@@ -1039,9 +1326,9 @@ export function createLibrarySeedData(
           ageMin: 18,
           ageMax: 30,
           bands: [
-            { label: 'Developing', min: 15, max: 38.9 },
-            { label: 'Proficient', min: 39, max: 48.9 },
-            { label: 'High Performance', min: 49, max: 85 },
+            { order: 1, label: 'Developing', min: 15, max: 38.9, minInclusive: true, maxInclusive: true },
+            { order: 2, label: 'Proficient', min: 39, max: 48.9, minInclusive: true, maxInclusive: true },
+            { order: 3, label: 'High Performance', min: 49, max: 85, minInclusive: true, maxInclusive: true },
           ],
         },
         {
@@ -1049,11 +1336,11 @@ export function createLibrarySeedData(
           sport: 'Badminton',
           gender: 'Female',
           ageMin: 18,
-          ageMax: 30,
+          ageMax: 35,
           bands: [
-            { label: 'Developing', min: 15, max: 30.9 },
-            { label: 'Proficient', min: 31, max: 38.9 },
-            { label: 'High Performance', min: 39, max: 85 },
+            { order: 1, label: 'Developing', min: 15, max: 30.9, minInclusive: true, maxInclusive: true },
+            { order: 2, label: 'Proficient', min: 31, max: 38.9, minInclusive: true, maxInclusive: true },
+            { order: 3, label: 'High Performance', min: 39, max: 85, minInclusive: true, maxInclusive: true },
           ],
         },
       ],
@@ -1083,11 +1370,11 @@ export function createLibrarySeedData(
           sport: 'Athletics',
           gender: 'Male',
           ageMin: 18,
-          ageMax: 30,
+          ageMax: 35,
           bands: [
-            { label: 'High Performance', min: 4.5, max: 6.09 },
-            { label: 'Proficient', min: 6.1, max: 6.59 },
-            { label: 'Developing', min: 6.6, max: 12.0 },
+            { order: 3, label: 'High Performance', min: 4.5, max: 6.09, minInclusive: true, maxInclusive: true },
+            { order: 2, label: 'Proficient', min: 6.1, max: 6.59, minInclusive: true, maxInclusive: true },
+            { order: 1, label: 'Developing', min: 6.6, max: 12.0, minInclusive: true, maxInclusive: true },
           ],
         },
         {
@@ -1095,11 +1382,23 @@ export function createLibrarySeedData(
           sport: 'Football',
           gender: 'Male',
           ageMin: 15,
-          ageMax: 30,
+          ageMax: 35,
           bands: [
-            { label: 'High Performance', min: 4.5, max: 6.29 },
-            { label: 'Proficient', min: 6.3, max: 6.89 },
-            { label: 'Developing', min: 6.9, max: 12.0 },
+            { order: 3, label: 'High Performance', min: 4.5, max: 6.29, minInclusive: true, maxInclusive: true },
+            { order: 2, label: 'Proficient', min: 6.3, max: 6.89, minInclusive: true, maxInclusive: true },
+            { order: 1, label: 'Developing', min: 6.9, max: 12.0, minInclusive: true, maxInclusive: true },
+          ],
+        },
+        {
+          id: 'bm-50m-r3',
+          sport: 'Badminton',
+          gender: 'Female',
+          ageMin: 18,
+          ageMax: 35,
+          bands: [
+            { order: 3, label: 'High Performance', min: 4.5, max: 6.79, minInclusive: true, maxInclusive: true },
+            { order: 2, label: 'Proficient', min: 6.8, max: 7.29, minInclusive: true, maxInclusive: true },
+            { order: 1, label: 'Developing', min: 7.3, max: 12.0, minInclusive: true, maxInclusive: true },
           ],
         },
       ],
@@ -1129,11 +1428,11 @@ export function createLibrarySeedData(
           sport: 'Football',
           gender: 'Male',
           ageMin: 15,
-          ageMax: 30,
+          ageMax: 35,
           bands: [
-            { label: 'Developing', min: 200, max: 1479 },
-            { label: 'Proficient', min: 1480, max: 1999 },
-            { label: 'High Performance', min: 2000, max: 3600 },
+            { order: 1, label: 'Developing', min: 200, max: 1479, minInclusive: true, maxInclusive: true },
+            { order: 2, label: 'Proficient', min: 1480, max: 1999, minInclusive: true, maxInclusive: true },
+            { order: 3, label: 'High Performance', min: 2000, max: 3600, minInclusive: true, maxInclusive: true },
           ],
         },
         {
@@ -1141,11 +1440,11 @@ export function createLibrarySeedData(
           sport: 'Badminton',
           gender: 'Female',
           ageMin: 18,
-          ageMax: 30,
+          ageMax: 35,
           bands: [
-            { label: 'Developing', min: 200, max: 1119 },
-            { label: 'Proficient', min: 1120, max: 1559 },
-            { label: 'High Performance', min: 1560, max: 3600 },
+            { order: 1, label: 'Developing', min: 200, max: 1119, minInclusive: true, maxInclusive: true },
+            { order: 2, label: 'Proficient', min: 1120, max: 1559, minInclusive: true, maxInclusive: true },
+            { order: 3, label: 'High Performance', min: 1560, max: 3600, minInclusive: true, maxInclusive: true },
           ],
         },
       ],
@@ -1156,6 +1455,52 @@ export function createLibrarySeedData(
       approvedByName: 'Anil Verma',
       approvedAt: '2026-11-19T16:40',
       updatedAt: '2026-11-19T16:40',
+      audit: [],
+    },
+    {
+      id: 'bm-sitreach-main',
+      name: 'Sit & Reach Flexibility Bands (Demo data)',
+      testId: 'test-org-sit-reach',
+      measureKey: 'main',
+      source: 'Demo data · Apex HPC Mobility Normative Bands (2026)',
+      form: 'Bands',
+      state: 'Approved',
+      isMain: true,
+      hiddenFromAthletes: false,
+      effectiveFrom: '2026-10-01',
+      rows: [
+        {
+          id: 'bm-sr-r1',
+          sport: 'Badminton',
+          gender: 'Female',
+          ageMin: 18,
+          ageMax: 35,
+          bands: [
+            { order: 1, label: 'Developing', min: -20, max: 24.9, minInclusive: true, maxInclusive: true },
+            { order: 2, label: 'Proficient', min: 25, max: 34.9, minInclusive: true, maxInclusive: true },
+            { order: 3, label: 'High Performance', min: 35, max: 55, minInclusive: true, maxInclusive: true },
+          ],
+        },
+        {
+          id: 'bm-sr-r2',
+          sport: 'Football',
+          gender: 'Male',
+          ageMin: 15,
+          ageMax: 35,
+          bands: [
+            { order: 1, label: 'Developing', min: -20, max: 19.9, minInclusive: true, maxInclusive: true },
+            { order: 2, label: 'Proficient', min: 20, max: 29.9, minInclusive: true, maxInclusive: true },
+            { order: 3, label: 'High Performance', min: 30, max: 55, minInclusive: true, maxInclusive: true },
+          ],
+        },
+      ],
+      createdById: 'user-arjun',
+      createdByName: 'Arjun Patel',
+      createdAt: '2026-11-19T12:00',
+      approvedById: 'user-anil',
+      approvedByName: 'Anil Verma',
+      approvedAt: '2026-11-19T16:50',
+      updatedAt: '2026-11-19T16:50',
       audit: [],
     },
     {
@@ -1845,6 +2190,537 @@ export function createLibrarySeedData(
       audit: [],
     });
   }
+
+  // G2. Stage 3 Rich Demo Data (multi-date charts, Quality Radar, Anthropometry, Roster Top 5 & >=8 Athlete Rankings)
+  const sepDate = addDays(todayDate, -56);
+  const midOctDate = addDays(todayDate, -35);
+  const earlyNovDate = addDays(todayDate, -8);
+
+  const publishDemoResult = (res: Omit<TestResult, 'audit' | 'recordedById' | 'recordedByName' | 'publishedById' | 'publishedByName' | 'recordedAt' | 'publishedAt'>) => {
+    const dt = res.performedDate ?? todayDate;
+    testResults.push({
+      ...res,
+      recordedById: 'user-analyst',
+      recordedByName: 'Siddharth Kulkarni',
+      recordedAt: `${dt}T10:00`,
+      publishedById: 'user-analyst',
+      publishedByName: 'Siddharth Kulkarni',
+      publishedAt: `${dt}T14:00`,
+      audit: [],
+    });
+  };
+
+  // Multi-date longitudinal trends & non-comparable check for primary demo athletes
+  const longitudinalSpecs: Array<{
+    athId: string;
+    sport: Athlete['mainSport'];
+    cmj: [number, number, number]; // sep, midOct, earlyNov (+ one v0 non-comparable jump mat)
+    sprint50: [number, number, number];
+    yoyo: [number, number, number];
+    sitReach: [number, number, number];
+    footworkRating: [number, number];
+    mass: [number, number, number];
+    height: [number, number];
+    dexa: Array<{ date: string; bfPct: number; fatKg: number; ffmKg: number }>;
+    skinfold: [number, number, number];
+    waist: [number, number];
+    armGirth: [number, number];
+    breadth: number;
+  }> = [
+    {
+      athId: 'ath-riya',
+      sport: 'Badminton',
+      cmj: [36.2, 38.4, 41.0],
+      sprint50: [7.08, 6.94, 6.74],
+      yoyo: [1320, 1480, 1640],
+      sitReach: [31.5, 34.0, 36.2],
+      footworkRating: [3.7, 4.3],
+      mass: [58.4, 57.9, 57.6],
+      height: [168.4, 168.5],
+      dexa: [
+        { date: sepDate, bfPct: 18.4, fatKg: 10.7, ffmKg: 47.7 },
+        { date: octDate, bfPct: 17.6, fatKg: 10.2, ffmKg: 47.7 },
+        { date: bodyMassDate, bfPct: 16.9, fatKg: 9.7, ffmKg: 47.9 },
+      ],
+      skinfold: [74.5, 70.2, 66.8],
+      waist: [68.5, 67.8],
+      armGirth: [26.2, 26.5],
+      breadth: 8.6,
+    },
+    {
+      athId: 'ath-ananya',
+      sport: 'Badminton',
+      cmj: [34.8, 37.5, 39.6],
+      sprint50: [7.15, 6.98, 6.82],
+      yoyo: [1280, 1440, 1580],
+      sitReach: [29.0, 31.4, 33.8],
+      footworkRating: [3.3, 4.0],
+      mass: [59.8, 59.2, 58.9],
+      height: [170.2, 170.2],
+      dexa: [
+        { date: sepDate, bfPct: 19.2, fatKg: 11.5, ffmKg: 48.3 },
+        { date: octDate, bfPct: 18.5, fatKg: 11.0, ffmKg: 48.2 },
+        { date: bodyMassDate, bfPct: 17.8, fatKg: 10.5, ffmKg: 48.4 },
+      ],
+      skinfold: [78.0, 73.4, 69.5],
+      waist: [69.2, 68.6],
+      armGirth: [26.8, 27.1],
+      breadth: 8.8,
+    },
+    {
+      athId: 'ath-aarav',
+      sport: 'Football',
+      cmj: [35.4, 36.8, 39.2],
+      sprint50: [6.88, 6.72, 6.58],
+      yoyo: [1640, 1800, 1920],
+      sitReach: [24.0, 26.5, 28.1],
+      footworkRating: [3.5, 4.0],
+      mass: [67.8, 68.1, 68.4],
+      height: [175.6, 175.8],
+      dexa: [
+        { date: sepDate, bfPct: 13.8, fatKg: 9.4, ffmKg: 58.4 },
+        { date: octDate, bfPct: 13.1, fatKg: 8.9, ffmKg: 59.2 },
+        { date: bodyMassDate, bfPct: 12.6, fatKg: 8.6, ffmKg: 59.8 },
+      ],
+      skinfold: [61.2, 58.4, 56.0],
+      waist: [74.8, 74.2],
+      armGirth: [30.1, 30.5],
+      breadth: 9.4,
+    },
+    {
+      athId: 'ath-dev',
+      sport: 'Football',
+      cmj: [42.0, 44.1, 46.8],
+      sprint50: [6.55, 6.45, 6.32],
+      yoyo: [1880, 2040, 2160],
+      sitReach: [27.5, 29.0, 31.2],
+      footworkRating: [3.8, 4.2],
+      mass: [71.2, 71.5, 71.9],
+      height: [178.4, 178.4],
+      dexa: [
+        { date: sepDate, bfPct: 11.4, fatKg: 8.1, ffmKg: 63.1 },
+        { date: octDate, bfPct: 10.9, fatKg: 7.8, ffmKg: 63.7 },
+        { date: bodyMassDate, bfPct: 10.5, fatKg: 7.5, ffmKg: 64.4 },
+      ],
+      skinfold: [52.0, 49.8, 47.9],
+      waist: [76.2, 75.8],
+      armGirth: [31.4, 31.8],
+      breadth: 9.7,
+    },
+  ];
+
+  longitudinalSpecs.forEach((spec) => {
+    const ath = athletes.find((a) => a.id === spec.athId);
+    if (!ath) return;
+    const dates3 = [sepDate, midOctDate, earlyNovDate];
+    // Earlier CMJ taken with different method/version (non-comparable change demo)
+    publishDemoResult({
+      id: `res-demo-cmj-legacy-${ath.id}`,
+      origin: 'Imported',
+      importBatchId: 'batch-legacy-oct',
+      testId: 'test-org-cmj',
+      testVersion: 1,
+      method: 'Jump mat',
+      athleteId: ath.id,
+      state: 'Published',
+      trials: [{ trialIndex: 1, value: Number((spec.cmj[0] - 2.4).toFixed(1)) }],
+      finalValue: Number((spec.cmj[0] - 2.4).toFixed(1)),
+      performedDate: addDays(todayDate, -84),
+      sportUsed: spec.sport,
+      benchmarkIdUsed: 'bm-cmj-main',
+      benchmarkLevel: 'Developing',
+    });
+
+    dates3.forEach((dt, i) => {
+      const cmjV = spec.cmj[i];
+      publishDemoResult({
+        id: `res-demo-cmj-${i}-${ath.id}`,
+        origin: 'Session',
+        sessionId: 'sess-oct-combine',
+        testId: 'test-org-cmj',
+        testVersion: 1,
+        method: 'Dual force plates',
+        athleteId: ath.id,
+        state: 'Published',
+        trials: [
+          { trialIndex: 1, value: Number((cmjV - 0.5).toFixed(1)) },
+          { trialIndex: 2, value: cmjV },
+          { trialIndex: 3, value: Number((cmjV - 0.2).toFixed(1)) },
+        ],
+        finalValue: cmjV,
+        extraMeasureValues: { 'em-cmj-rsi': Number((0.42 + i * 0.06).toFixed(2)) },
+        performedDate: dt,
+        sportUsed: spec.sport,
+        benchmarkIdUsed: 'bm-cmj-main',
+        benchmarkLevel: cmjV >= 39 ? 'High Performance' : cmjV >= 31 ? 'Proficient' : 'Developing',
+      });
+
+      const spV = spec.sprint50[i];
+      publishDemoResult({
+        id: `res-demo-50m-${i}-${ath.id}`,
+        origin: i === 0 ? 'Imported' : 'Session',
+        importBatchId: i === 0 ? 'batch-legacy-oct' : undefined,
+        sessionId: i === 0 ? undefined : 'sess-oct-combine',
+        testId: 'test-org-50m',
+        testVersion: 1,
+        athleteId: ath.id,
+        state: 'Published',
+        trials: [
+          { trialIndex: 1, value: Number((spV + 0.05).toFixed(2)) },
+          { trialIndex: 2, value: spV },
+        ],
+        finalValue: spV,
+        performedDate: dt,
+        sportUsed: spec.sport,
+        benchmarkIdUsed: 'bm-50m-main',
+        benchmarkLevel:
+          spec.sport === 'Badminton'
+            ? spV <= 6.79
+              ? 'High Performance'
+              : spV <= 7.29
+              ? 'Proficient'
+              : 'Developing'
+            : spV <= 6.29
+            ? 'High Performance'
+            : spV <= 6.89
+            ? 'Proficient'
+            : 'Developing',
+      });
+
+      const yoyoV = spec.yoyo[i];
+      publishDemoResult({
+        id: `res-demo-yoyo-${i}-${ath.id}`,
+        origin: 'Session',
+        sessionId: 'sess-oct-combine',
+        testId: 'test-org-yoyo',
+        testVersion: 1,
+        athleteId: ath.id,
+        state: 'Published',
+        trials: [{ trialIndex: 1, value: yoyoV }],
+        finalValue: yoyoV,
+        performedDate: dt,
+        sportUsed: spec.sport,
+        benchmarkIdUsed: 'bm-yoyo-main',
+        benchmarkLevel:
+          spec.sport === 'Badminton'
+            ? yoyoV >= 1560
+              ? 'High Performance'
+              : yoyoV >= 1120
+              ? 'Proficient'
+              : 'Developing'
+            : yoyoV >= 2000
+            ? 'High Performance'
+            : yoyoV >= 1480
+            ? 'Proficient'
+            : 'Developing',
+      });
+
+      const srV = spec.sitReach[i];
+      publishDemoResult({
+        id: `res-demo-sr-${i}-${ath.id}`,
+        origin: 'Session',
+        sessionId: 'sess-oct-combine',
+        testId: 'test-org-sit-reach',
+        testVersion: 1,
+        athleteId: ath.id,
+        state: 'Published',
+        trials: [{ trialIndex: 1, value: srV }],
+        finalValue: srV,
+        performedDate: dt,
+        sportUsed: spec.sport,
+        benchmarkIdUsed: 'bm-sitreach-main',
+        benchmarkLevel:
+          spec.sport === 'Badminton'
+            ? srV >= 35
+              ? 'High Performance'
+              : srV >= 25
+              ? 'Proficient'
+              : 'Developing'
+            : srV >= 30
+            ? 'High Performance'
+            : srV >= 20
+            ? 'Proficient'
+            : 'Developing',
+      });
+
+      publishDemoResult({
+        id: `res-demo-mass-${i}-${ath.id}`,
+        origin: 'Session',
+        sessionId: 'sess-oct-combine',
+        testId: 'test-org-bodymass',
+        testVersion: 1,
+        method: 'Stadiometer / Scale',
+        athleteId: ath.id,
+        state: 'Published',
+        trials: [{ trialIndex: 1, value: spec.mass[i] }],
+        finalValue: spec.mass[i],
+        performedDate: dt,
+        sportUsed: spec.sport,
+      });
+
+      publishDemoResult({
+        id: `res-demo-skin-${i}-${ath.id}`,
+        origin: 'Session',
+        sessionId: 'sess-oct-combine',
+        testId: 'test-org-skinfold',
+        testVersion: 1,
+        method: 'Skinfolds',
+        athleteId: ath.id,
+        state: 'Published',
+        trials: [{ trialIndex: 1, value: spec.skinfold[i] }],
+        finalValue: spec.skinfold[i],
+        performedDate: dt,
+        sportUsed: spec.sport,
+        benchmarkIdUsed: 'bm-skinfold-hidden',
+        benchmarkLevel: spec.skinfold[i] <= 85 && spec.skinfold[i] >= 55 ? 'In target range' : 'Outside target range',
+      });
+    });
+
+    // Rating test published history
+    [sepDate, octDate].forEach((dt, i) => {
+      publishDemoResult({
+        id: `res-demo-fw-${i}-${ath.id}`,
+        origin: 'Session',
+        sessionId: 'sess-oct-combine',
+        testId: 'test-org-footwork-rating',
+        testVersion: 1,
+        athleteId: ath.id,
+        state: 'Published',
+        ratingLevel: Math.round(spec.footworkRating[i]),
+        ratingCriteriaValues: {
+          'crit-fw-split': i === 0 ? 4 : 5,
+          'crit-fw-lunge': i === 0 ? 3 : 4,
+          'crit-fw-recovery': 4,
+        },
+        trials: [{ trialIndex: 1, value: spec.footworkRating[i] }],
+        finalValue: spec.footworkRating[i],
+        performedDate: dt,
+        sportUsed: spec.sport,
+        benchmarkIdUsed: 'bm-rating-footwork',
+        benchmarkLevel: spec.footworkRating[i] >= 4 ? 'Meets cut-off' : 'Below cut-off',
+      });
+    });
+
+    // Height, DEXA, Girths, Breadth
+    [sepDate, bodyMassDate].forEach((dt, i) => {
+      publishDemoResult({
+        id: `res-demo-ht-${i}-${ath.id}`,
+        origin: 'Session',
+        sessionId: 'sess-oct-combine',
+        testId: 'test-org-height',
+        testVersion: 1,
+        method: 'Stadiometer / Scale',
+        athleteId: ath.id,
+        state: 'Published',
+        trials: [{ trialIndex: 1, value: spec.height[i] }],
+        finalValue: spec.height[i],
+        performedDate: dt,
+        sportUsed: spec.sport,
+      });
+
+      publishDemoResult({
+        id: `res-demo-girth-${i}-${ath.id}`,
+        origin: 'Session',
+        sessionId: 'sess-oct-combine',
+        testId: 'test-org-girths',
+        testVersion: 1,
+        method: 'Tape measure',
+        athleteId: ath.id,
+        state: 'Published',
+        trials: [{ trialIndex: 1, value: spec.waist[i] }],
+        extraMeasureValues: { 'em-girth-arm': spec.armGirth[i] },
+        finalValue: spec.waist[i],
+        performedDate: dt,
+        sportUsed: spec.sport,
+      });
+    });
+
+    spec.dexa.forEach((dx, i) => {
+      publishDemoResult({
+        id: `res-demo-dexa-${i}-${ath.id}`,
+        origin: 'Session',
+        sessionId: 'sess-oct-combine',
+        testId: 'test-org-dexa',
+        testVersion: 1,
+        method: 'DEXA',
+        athleteId: ath.id,
+        state: 'Published',
+        trials: [{ trialIndex: 1, value: dx.bfPct }],
+        extraMeasureValues: { 'em-dexa-fat': dx.fatKg, 'em-dexa-ffm': dx.ffmKg },
+        finalValue: dx.bfPct,
+        performedDate: dx.date,
+        sportUsed: spec.sport,
+      });
+    });
+
+    publishDemoResult({
+      id: `res-demo-breadth-${ath.id}`,
+      origin: 'Session',
+      sessionId: 'sess-oct-combine',
+      testId: 'test-org-breadth',
+      testVersion: 1,
+      method: 'Tape measure',
+      athleteId: ath.id,
+      state: 'Published',
+      trials: [{ trialIndex: 1, value: spec.breadth }],
+      finalValue: spec.breadth,
+      performedDate: bodyMassDate,
+      sportUsed: spec.sport,
+    });
+  });
+
+  // Cohort published results for Roster Performance & Rankings:
+  // 1. Remaining Senior Female Badminton athletes (plus ath-shreya) so Senior Female Badminton has >= 8 ranked athletes!
+  const badmintonCohortScores: Array<{
+    id: string;
+    cmj: number;
+    sprint50: number;
+    yoyo: number;
+  }> = [
+    { id: 'ath-tarun', cmj: 37.2, sprint50: 6.95, yoyo: 1440 },
+    { id: 'ath-meenakshi', cmj: 40.4, sprint50: 6.72, yoyo: 1680 },
+    { id: 'ath-nikhil', cmj: 38.0, sprint50: 6.88, yoyo: 1520 },
+    { id: 'ath-shreya', cmj: 35.5, sprint50: 7.05, yoyo: 1360 },
+    { id: 'ath-aditya', cmj: 39.6, sprint50: 6.85, yoyo: 1560 }, // deliberate tie with Ananya on CMJ 39.6!
+    { id: 'ath-kavita', cmj: 36.4, sprint50: 7.01, yoyo: 1400 },
+    { id: 'ath-pooja', cmj: 42.1, sprint50: 6.64, yoyo: 1760 },
+    { id: 'ath-sneha', cmj: 34.9, sprint50: 7.12, yoyo: 1280 },
+    { id: 'ath-tanvi', cmj: 38.7, sprint50: 6.81, yoyo: 1600 },
+    { id: 'ath-naina', cmj: 33.8, sprint50: 7.19, yoyo: 1240 },
+  ];
+  badmintonCohortScores.forEach((row) => {
+    if (!athletes.some((a) => a.id === row.id)) return;
+    publishDemoResult({
+      id: `res-cohort-cmj-${row.id}`,
+      origin: 'Session',
+      sessionId: 'sess-oct-combine',
+      testId: 'test-org-cmj',
+      testVersion: 1,
+      method: 'Dual force plates',
+      athleteId: row.id,
+      state: 'Published',
+      trials: [{ trialIndex: 1, value: row.cmj }],
+      finalValue: row.cmj,
+      performedDate: earlyNovDate,
+      sportUsed: 'Badminton',
+      benchmarkIdUsed: 'bm-cmj-main',
+      benchmarkLevel: row.cmj >= 39 ? 'High Performance' : row.cmj >= 31 ? 'Proficient' : 'Developing',
+    });
+    publishDemoResult({
+      id: `res-cohort-50m-${row.id}`,
+      origin: 'Session',
+      sessionId: 'sess-oct-combine',
+      testId: 'test-org-50m',
+      testVersion: 1,
+      athleteId: row.id,
+      state: 'Published',
+      trials: [{ trialIndex: 1, value: row.sprint50 }],
+      finalValue: row.sprint50,
+      performedDate: earlyNovDate,
+      sportUsed: 'Badminton',
+      benchmarkIdUsed: 'bm-50m-main',
+      benchmarkLevel: row.sprint50 <= 6.79 ? 'High Performance' : row.sprint50 <= 7.29 ? 'Proficient' : 'Developing',
+    });
+    publishDemoResult({
+      id: `res-cohort-yoyo-${row.id}`,
+      origin: 'Session',
+      sessionId: 'sess-oct-combine',
+      testId: 'test-org-yoyo',
+      testVersion: 1,
+      athleteId: row.id,
+      state: 'Published',
+      trials: [{ trialIndex: 1, value: row.yoyo }],
+      finalValue: row.yoyo,
+      performedDate: earlyNovDate,
+      sportUsed: 'Badminton',
+      benchmarkIdUsed: 'bm-yoyo-main',
+      benchmarkLevel: row.yoyo >= 1560 ? 'High Performance' : row.yoyo >= 1120 ? 'Proficient' : 'Developing',
+    });
+  });
+
+  // 2. Remaining Football Male athletes so Staff Roster Top 5 shows 6 tested Male Football athletes + Battery cohorts
+  const footballCohortScores: Array<{
+    id: string;
+    cmj: number;
+    sprint50: number;
+    yoyo: number;
+  }> = [
+    { id: 'ath-ishaan', cmj: 44.5, sprint50: 6.38, yoyo: 2080 },
+    { id: 'ath-kunal', cmj: 41.8, sprint50: 6.52, yoyo: 1840 },
+    { id: 'ath-yash', cmj: 48.2, sprint50: 6.21, yoyo: 2240 },
+    { id: 'ath-sarthak', cmj: 43.1, sprint50: 6.44, yoyo: 1960 },
+  ];
+  footballCohortScores.forEach((row) => {
+    if (!athletes.some((a) => a.id === row.id)) return;
+    publishDemoResult({
+      id: `res-cohort-cmj-${row.id}`,
+      origin: 'Session',
+      sessionId: 'sess-oct-combine',
+      testId: 'test-org-cmj',
+      testVersion: 1,
+      method: 'Dual force plates',
+      athleteId: row.id,
+      state: 'Published',
+      trials: [{ trialIndex: 1, value: row.cmj }],
+      finalValue: row.cmj,
+      performedDate: earlyNovDate,
+      sportUsed: 'Football',
+      benchmarkIdUsed: 'bm-cmj-main',
+      benchmarkLevel: row.cmj >= 49 ? 'High Performance' : row.cmj >= 39 ? 'Proficient' : 'Developing',
+    });
+    publishDemoResult({
+      id: `res-cohort-50m-${row.id}`,
+      origin: 'Session',
+      sessionId: 'sess-oct-combine',
+      testId: 'test-org-50m',
+      testVersion: 1,
+      athleteId: row.id,
+      state: 'Published',
+      trials: [{ trialIndex: 1, value: row.sprint50 }],
+      finalValue: row.sprint50,
+      performedDate: earlyNovDate,
+      sportUsed: 'Football',
+      benchmarkIdUsed: 'bm-50m-main',
+      benchmarkLevel: row.sprint50 <= 6.29 ? 'High Performance' : row.sprint50 <= 6.89 ? 'Proficient' : 'Developing',
+    });
+    publishDemoResult({
+      id: `res-cohort-yoyo-${row.id}`,
+      origin: 'Session',
+      sessionId: 'sess-oct-combine',
+      testId: 'test-org-yoyo',
+      testVersion: 1,
+      athleteId: row.id,
+      state: 'Published',
+      trials: [{ trialIndex: 1, value: row.yoyo }],
+      finalValue: row.yoyo,
+      performedDate: earlyNovDate,
+      sportUsed: 'Football',
+      benchmarkIdUsed: 'bm-yoyo-main',
+      benchmarkLevel: row.yoyo >= 2000 ? 'High Performance' : row.yoyo >= 1480 ? 'Proficient' : 'Developing',
+    });
+  });
+
+  // 3. Weightlifting small roster (only 2 published CMJ -> Staff Top 5 blocked with "Too few results to rank")
+  [
+    { id: 'ath-wl-1', cmj: 51.2 },
+    { id: 'ath-wl-2', cmj: 49.6 },
+  ].forEach((row) => {
+    if (!athletes.some((a) => a.id === row.id)) return;
+    publishDemoResult({
+      id: `res-cohort-cmj-${row.id}`,
+      origin: 'Session',
+      sessionId: 'sess-oct-combine',
+      testId: 'test-org-cmj',
+      testVersion: 1,
+      method: 'Dual force plates',
+      athleteId: row.id,
+      state: 'Published',
+      trials: [{ trialIndex: 1, value: row.cmj }],
+      finalValue: row.cmj,
+      performedDate: earlyNovDate,
+      sportUsed: 'Weightlifting',
+    });
+  });
 
   // G. Pending Late Entry & Post-Window Correction Requests
   const lateEntryRequests: LateEntryRequest[] = [

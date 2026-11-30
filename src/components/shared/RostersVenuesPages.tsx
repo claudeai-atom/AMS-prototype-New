@@ -10,11 +10,17 @@ import {
   Plus,
   ShieldAlert,
   Trash2,
+  Trophy,
   UserPlus,
   Users,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { canClearOtherUnfit, getReportPermissions } from '../../lib/caseRules';
+import {
+  canViewLibrary,
+  computeRosterPerformanceAnalysis,
+  formatShortMonDate,
+} from '../../lib/libraryRules';
 import { computeAttendanceMetrics } from '../../lib/monitoring';
 import { getPublicSessions, getSessionSupervisorIds } from '../../lib/privacy';
 import { showActionToast, showErrorToast } from '../../lib/toast';
@@ -60,6 +66,10 @@ export function RostersPage() {
     sessions,
     cases,
     venues,
+    libraryTests,
+    libraryBenchmarks,
+    librarySettings,
+    testResults,
     demoClock,
     activeRole,
     activeUserId,
@@ -68,6 +78,8 @@ export function RostersPage() {
     updateRosterMembers,
     deleteRoster,
     openAthleteProfile,
+    openLibraryRankings,
+    setRosterAthleteRanking,
     clearOtherUnfit,
   } = useAmsStore();
 
@@ -85,6 +97,7 @@ export function RostersPage() {
   const [clearOtherAth, setClearOtherAth] = useState<Athlete | null>(null);
   const [clearOtherReason, setClearOtherReason] = useState('');
   const [dateRange, setDateRange] = useState<DateRangeKey>('28d');
+  const [perfTestId, setPerfTestId] = useState<string>('');
 
   // Create Roster state
   const [createOpen, setCreateOpen] = useState(false);
@@ -282,6 +295,44 @@ export function RostersPage() {
         a.sport === manageTargetRoster.sport && a.gender === manageTargetRoster.gender
     );
   }, [athletes, manageTargetRoster]);
+
+  const availablePerfTests = useMemo(
+    () =>
+      libraryTests
+        .filter(
+          (t) =>
+            !t.isTemplate &&
+            t.enabled &&
+            t.state === 'Ready' &&
+            (t.domain !== 'Psychology & Cognition' || activeRole === 'Psychologist')
+        )
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    [libraryTests, activeRole]
+  );
+
+  const selectedPerfTest =
+    availablePerfTests.find((t) => t.id === perfTestId) ?? availablePerfTests[0];
+
+  const rosterPerfAnalysis = useMemo(() => {
+    if (!selectedRoster || !selectedPerfTest) return null;
+    return computeRosterPerformanceAnalysis({
+      roster: selectedRoster,
+      athletes,
+      test: selectedPerfTest,
+      results: testResults,
+      settings: librarySettings,
+      benchmarks: libraryBenchmarks,
+      todayDate: today,
+    });
+  }, [
+    selectedRoster,
+    selectedPerfTest,
+    athletes,
+    testResults,
+    librarySettings,
+    libraryBenchmarks,
+    today,
+  ]);
 
   return (
     <TooltipProvider>
@@ -635,6 +686,180 @@ export function RostersPage() {
                 </Card>
               )}
             </div>
+
+            {/* Roster Testing & Performance Analysis (Stage 3) */}
+            {isStaff && selectedPerfTest && rosterPerfAnalysis && (
+              <Card>
+                <CardHeader className="border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <CardTitle className="flex items-center gap-2">
+                      <Trophy className="h-4 w-4 text-indigo-600" />
+                      Roster Testing &amp; Rankings (Last 12 Months)
+                    </CardTitle>
+                    <p className="mt-0.5 text-[11px] text-slate-500">
+                      Tested: <strong className="font-mono tabular-nums">{rosterPerfAnalysis.testedCount}</strong> of{' '}
+                      <strong className="font-mono tabular-nums">{rosterPerfAnalysis.totalCount}</strong> members · Grouped by comparable version and method
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={selectedPerfTest.id}
+                      onChange={(e) => setPerfTestId(e.target.value)}
+                      aria-label="Select performance test"
+                      className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                    >
+                      {availablePerfTests.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name} ({t.unit || t.type})
+                        </option>
+                      ))}
+                    </select>
+                    {canViewLibrary(activeRole) && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() =>
+                          openLibraryRankings({
+                            rosterId: selectedRoster.id,
+                            testId: selectedPerfTest.id,
+                          })
+                        }
+                      >
+                        <Trophy className="h-3.5 w-3.5" />
+                        <span>Open rankings</span>
+                      </Button>
+                    )}
+                    {isAdmin && (
+                      <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs dark:border-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(selectedRoster.athleteRosterRankingEnabled)}
+                          onChange={(e) => {
+                            const out = setRosterAthleteRanking(
+                              selectedRoster.id,
+                              e.target.checked
+                            );
+                            if (!out.ok) showErrorToast(out.error ?? 'Failed');
+                            else
+                              showActionToast(
+                                e.target.checked
+                                  ? 'Athlete roster rankings enabled'
+                                  : 'Athlete roster rankings disabled'
+                              );
+                          }}
+                        />
+                        <span>Visible to athletes</span>
+                      </label>
+                    )}
+                  </div>
+                </CardHeader>
+                <CardContent className="pt-4 space-y-4 text-xs">
+                  {rosterPerfAnalysis.streams.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-slate-200 p-5 text-center text-slate-500 dark:border-slate-800">
+                      No published {selectedPerfTest.name} results in the last 12 months for this roster.
+                    </div>
+                  ) : (
+                    rosterPerfAnalysis.streams.map((stream) => (
+                      <div
+                        key={stream.streamKey}
+                        className="rounded-xl border border-slate-200 p-3.5 space-y-3 dark:border-slate-800"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold text-slate-900 dark:text-slate-100">
+                            Comparable stream: {stream.label}
+                          </span>
+                          <span className="text-[11px] font-mono tabular-nums text-slate-500">
+                            {stream.rows.length} athlete(s)
+                          </span>
+                        </div>
+
+                        {stream.top5ByGender.map((gGroup) => (
+                          <div
+                            key={gGroup.gender}
+                            className="rounded-lg border border-slate-100 bg-slate-50/60 p-3 space-y-2 dark:border-slate-800 dark:bg-slate-800/30"
+                          >
+                            <div className="font-medium text-slate-800 dark:text-slate-200">
+                              Top 5 ({gGroup.gender} · session results only)
+                            </div>
+                            {gGroup.blockedReason ? (
+                              <div className="text-[11px] text-slate-500">{gGroup.blockedReason}</div>
+                            ) : (
+                              <div className="divide-y divide-slate-200/70 dark:divide-slate-700/60">
+                                {gGroup.rankedRows.map((rk) => (
+                                  <div
+                                    key={rk.athlete.id}
+                                    className="flex items-center justify-between py-1.5"
+                                  >
+                                    <div className="flex items-center gap-2">
+                                      <span className="font-mono text-[11px] text-slate-400 w-5">
+                                        #{rk.position}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => openAthleteProfile(rk.athlete.id)}
+                                        className="font-medium hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer"
+                                      >
+                                        {rk.athlete.name}
+                                      </button>
+                                    </div>
+                                    <div className="font-mono tabular-nums">
+                                      <span className="font-semibold">{rk.valueDisplay}</span>{' '}
+                                      <span className="text-[11px] text-slate-400">
+                                        ({formatShortMonDate(rk.date)})
+                                      </span>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left text-xs">
+                            <thead className="border-b border-slate-200 text-[11px] text-slate-500 dark:border-slate-800">
+                              <tr>
+                                <th className="py-1.5 pr-3">Athlete</th>
+                                <th className="py-1.5 pr-3 text-right">Latest Value</th>
+                                <th className="py-1.5 pr-3">Date</th>
+                                <th className="py-1.5 pr-3">Benchmark</th>
+                                <th className="py-1.5">Origin</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                              {stream.rows.map((row) => (
+                                <tr key={row.athlete.id}>
+                                  <td className="py-1.5 pr-3 font-medium">
+                                    <button
+                                      type="button"
+                                      onClick={() => openAthleteProfile(row.athlete.id)}
+                                      className="hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer"
+                                    >
+                                      {row.athlete.name}
+                                    </button>
+                                  </td>
+                                  <td className="py-1.5 pr-3 text-right font-mono font-semibold tabular-nums">
+                                    {row.valueDisplay}
+                                  </td>
+                                  <td className="py-1.5 pr-3 font-mono text-slate-500">
+                                    {formatShortMonDate(row.date)}
+                                  </td>
+                                  <td className="py-1.5 pr-3">{row.benchmarkLevel}</td>
+                                  <td className="py-1.5 text-slate-500">
+                                    {row.isImported ? 'Imported' : 'Session'}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </CardContent>
+              </Card>
+            )}
 
             {/* Roster Sessions in Upcoming / Ongoing / Completed Tabs */}
             <Card>

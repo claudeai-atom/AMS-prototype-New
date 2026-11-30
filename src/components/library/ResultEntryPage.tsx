@@ -182,7 +182,12 @@ export function ResultEntryPage({
   const [filterChip, setFilterChip] = useState<
     'all' | 'todo' | 'attention' | 'unusual' | 'not-tested'
   >('all');
-  const [timeInputMode, setTimeInputMode] = useState<'sec' | 'minsec'>('sec');
+  const [timeInputMode, setTimeInputMode] = useState<'sec' | 'minsec'>(() =>
+    activeTest?.minSecEntry ? 'minsec' : 'sec'
+  );
+  useEffect(() => {
+    setTimeInputMode(activeTest?.minSecEntry ? 'minsec' : 'sec');
+  }, [activeTest?.id, activeTest?.minSecEntry]);
   const [unsavedBuffers, setUnsavedBuffers] = useState<Record<string, RowDraftBuffer>>({});
   const [detailsAthleteId, setDetailsAthleteId] = useState<string | null>(null);
   const [markAbsentConfirmOpen, setMarkAbsentConfirmOpen] = useState(false);

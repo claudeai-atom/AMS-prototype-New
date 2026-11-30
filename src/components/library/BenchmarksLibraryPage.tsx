@@ -195,7 +195,7 @@ export function BenchmarksLibraryPage() {
                 }
               >
                 <Plus className="h-3.5 w-3.5" />
-                <span>Create benchmark</span>
+                <span>New benchmark</span>
               </Button>
             )}
           </div>
@@ -356,10 +356,10 @@ export function BenchmarksLibraryPage() {
                         showErrorToast(res.error ?? 'Cannot submit');
                         return;
                       }
-                      showActionToast('Submitted for Admin review');
+                      showActionToast('Sent for Admin approval');
                     }}
                   >
-                    Submit for review
+                    Send for approval
                   </Button>
                 </>
               )}
@@ -492,8 +492,19 @@ export function BenchmarksLibraryPage() {
                 <dd className="font-medium">{selected.source || 'Not specified'}</dd>
               </div>
               <div>
-                <dt className="text-[11px] text-slate-500">Effective from</dt>
-                <dd className="font-mono">{selected.effectiveFrom || 'Not specified'}</dd>
+                <dt className="text-[11px] text-slate-500">Effective from / to</dt>
+                <dd className="font-mono">
+                  {selected.effectiveFrom || 'Not specified'}
+                  {selected.effectiveTo ? ` → ${selected.effectiveTo}` : ''}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[11px] text-slate-500">Purpose</dt>
+                <dd className="font-medium">{selected.purpose || 'Not specified'}</dd>
+              </div>
+              <div>
+                <dt className="text-[11px] text-slate-500">Age rule</dt>
+                <dd className="font-medium">{selected.ageRule || 'Not specified'}</dd>
               </div>
               <div>
                 <dt className="text-[11px] text-slate-500">Created by</dt>
@@ -553,11 +564,15 @@ export function BenchmarksLibraryPage() {
                             </td>
                             <td className="px-2.5 py-1.5 font-mono tabular-nums">
                               {selected.form === 'Cut-off'
-                                ? `${selected.cutoffDirection ?? ''} ${r.cutoffValue}`
+                                ? `${r.cutoffDirection ?? selected.cutoffDirection ?? ''} ${r.cutoffValue}`
                                 : selected.form === 'Target range'
                                 ? `${r.targetMin}–${r.targetMax}`
                                 : (r.bands ?? [])
-                                    .map((b) => `${b.label}: ${b.min ?? '—'}–${b.max ?? '—'}`)
+                                    .map((b, bIdx) => {
+                                      const lb = b.minInclusive === false ? '>' : '≥';
+                                      const ub = b.maxInclusive === false ? '<' : '≤';
+                                      return `#${b.order ?? bIdx + 1} ${b.label}: ${b.min !== undefined ? `${lb}${b.min}` : '—'} to ${b.max !== undefined ? `${ub}${b.max}` : '—'}`;
+                                    })
                                     .join(' · ')}
                             </td>
                           </tr>

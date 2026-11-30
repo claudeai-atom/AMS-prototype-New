@@ -172,6 +172,14 @@ export function createSeedData(): SeedState {
       isPersona: true,
     },
     {
+      id: 'user-ananya',
+      name: 'Ananya Bose',
+      roles: ['Athlete'],
+      title: 'Badminton Squad (Senior)',
+      athleteId: 'ath-ananya',
+      isPersona: true,
+    },
+    {
       id: 'user-aarav',
       name: 'Aarav Singh',
       roles: ['Athlete'],
@@ -758,6 +766,7 @@ export function createSeedData(): SeedState {
       athleteIds: athletes
         .filter((a) => a.rosterId === 'roster-badminton' && a.status !== 'Deactivated')
         .map((a) => a.id),
+      athleteRosterRankingEnabled: true,
     },
     {
       id: 'roster-athletics',
@@ -2044,6 +2053,28 @@ export function createSeedData(): SeedState {
     }
   );
 
+  createHistoricalSession(
+    'sess-wed-bad-test',
+    'Badminton Court Power & Flexibility Testing',
+    'Assessment/Testing',
+    badRoster,
+    'venue-hall',
+    'user-meera',
+    wed,
+    '11:15',
+    '12:30',
+    'prog-bad-nat',
+    {
+      supervisorRole: 'Coach',
+      collectLoad: false,
+      sessionTests: [
+        { id: 'st-wed-bad-cmj', testId: 'test-org-cmj', order: 0, roundLink: { roundId: 'round-nov-baseline' } },
+        { id: 'st-wed-bad-sr', testId: 'test-org-sit-reach', order: 1, roundLink: { roundId: 'round-nov-baseline' } },
+        { id: 'st-wed-bad-fw', testId: 'test-org-footwork-rating', order: 2 },
+      ],
+    }
+  );
+
   // Created by Ritu Sharma, supervised by Vikram Singh (S&C Coach) -> Ritu sees in "Created by me" only; Vikram Singh sees in "Assigned to me" only
   createHistoricalSession(
     'sess-thu-fb-sc-collab',
@@ -2060,6 +2091,27 @@ export function createSeedData(): SeedState {
       supervisorRole: 'S&C Coach',
       createdById: 'user-ritu',
       createdByRole: 'Coach',
+    }
+  );
+  createHistoricalSession(
+    'sess-thu-fb-testing',
+    'Football Squad A Speed & Battery Check',
+    'Assessment/Testing',
+    fbRoster,
+    'venue-track',
+    'user-analyst',
+    thu,
+    '09:00',
+    '10:15',
+    'prog-fb-pre',
+    {
+      supervisorRole: 'Performance Analyst',
+      collectLoad: false,
+      sessionTests: [
+        { id: 'st-thu-fb-cmj', testId: 'test-org-cmj', order: 0, batteryId: 'bat-org-speed-power', roundLink: { roundId: 'round-nov-baseline' } },
+        { id: 'st-thu-fb-50m', testId: 'test-org-50m', order: 1, batteryId: 'bat-org-speed-power', roundLink: { roundId: 'round-nov-baseline' } },
+        { id: 'st-thu-fb-yoyo', testId: 'test-org-yoyo', order: 2, batteryId: 'bat-org-speed-power' },
+      ],
     }
   );
 

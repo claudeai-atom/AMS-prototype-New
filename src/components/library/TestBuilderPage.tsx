@@ -61,11 +61,13 @@ const BODY_METHODS: LibraryBodyMeasureMethod[] = [
 export function TestBuilderPage({
   editingId,
   initialStep = 1,
+  focusField,
   onClose,
 }: {
   editingId?: string;
   initialStep?: number;
-  onClose: () => void;
+  focusField?: string;
+  onClose: (openDetailTestId?: string) => void;
 }) {
   const {
     libraryTests,
@@ -74,7 +76,6 @@ export function TestBuilderPage({
     activeRole,
     demoClock,
     librarySaveStatus,
-    setLibrarySaveStatus,
     saveTestDraft,
     saveValidatedTestEdit,
     validateLibraryTest,
@@ -88,7 +89,7 @@ export function TestBuilderPage({
   const hasResults = Boolean(existing?.hasResults);
 
   const [draftId, setDraftId] = useState<string | undefined>(editingId);
-  const [step, setStep] = useState<number>(existing?.draftStep ?? initialStep);
+  const [step, setStep] = useState<number>(initialStep ?? existing?.draftStep ?? 1);
 
   // Track which fields the user explicitly touched so "Default" auto-fill never overwrites typed fields
   const touchedRef = useRef<Set<string>>(new Set());
@@ -97,7 +98,9 @@ export function TestBuilderPage({
   const [type, setType] = useState<LibraryTestType>(existing?.type ?? 'Distance or height');
   const [quality, setQuality] = useState(existing?.quality ?? '');
   const [domain, setDomain] = useState<LibraryTestDomain>(
-    existing?.domain ?? TEST_TYPE_DEFAULTS[existing?.type ?? 'Distance or height'].domain
+    existing?.type === 'Body measure'
+      ? 'Body composition'
+      : existing?.domain ?? TEST_TYPE_DEFAULTS[existing?.type ?? 'Distance or height'].domain
   );
   const [sports, setSports] = useState<RosterSport[]>(existing?.sports ?? []);
 
@@ -192,10 +195,10 @@ export function TestBuilderPage({
     (ageMin !== '' || ageMax !== '' ? 1 : 0);
 
   const buildPayload = (): Partial<LibraryTest> => ({
-    name: name.trim() || 'Untitled Draft Test',
+    name: name.trim(),
     type,
     quality: quality.trim(),
-    domain,
+    domain: type === 'Body measure' ? 'Body composition' : domain,
     sports,
     mainMeasureName: mainMeasureName.trim() || undefined,
     unit: type === 'Rating' ? 'scale' : unit.trim(),
@@ -206,7 +209,9 @@ export function TestBuilderPage({
     validMin: validMin !== '' && Number.isFinite(Number(validMin)) ? Number(validMin) : undefined,
     validMax: validMax !== '' && Number.isFinite(Number(validMax)) ? Number(validMax) : undefined,
     bodyMeasureMethod:
-      domain === 'Body composition' && bodyMeasureMethod ? bodyMeasureMethod : undefined,
+      (type === 'Body measure' || domain === 'Body composition') && bodyMeasureMethod
+        ? bodyMeasureMethod
+        : undefined,
     ratingConfig:
       type === 'Rating'
         ? { levels: ratingLevels, criteria: ratingCriteria }
@@ -225,6 +230,27 @@ export function TestBuilderPage({
     validatorId: validatorId || undefined,
   });
 
+  const fieldError = (fieldId: string) =>
+    errors.find((e) => e.field === fieldId)?.message;
+
+  useEffect(() => {
+    if (!focusField) return;
+    if (['test-valid-min', 'test-main-measure'].includes(focusField) || focusField.startsWith('extra-measure-')) {
+      setMoreMeasuresOpen(true);
+    }
+    if (['test-age-min'].includes(focusField)) {
+      setMoreInstrOpen(true);
+    }
+    const timer = window.setTimeout(() => {
+      const el = document.getElementById(focusField);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.focus();
+      }
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [focusField]);
+
   // Apply starting defaults when changing type, without overwriting user-typed fields
   const handleTypeChange = (nextType: LibraryTestType) => {
     setType(nextType);
@@ -234,61 +260,12 @@ export function TestBuilderPage({
     if (!touchedRef.current.has('decimals')) setDecimals(def.decimals);
     if (!touchedRef.current.has('attempts')) setAttempts(def.attempts);
     if (!touchedRef.current.has('countingRule')) setCountingRule(def.countingRule);
-    if (!touchedRef.current.has('domain')) setDomain(def.domain);
-  };
-
-  // Debounced autosave for Draft tests (never silently clears validation on Validated/Ready tests)
-  const mountedRef = useRef(false);
-  useEffect(() => {
-    if (!mountedRef.current) {
-      mountedRef.current = true;
-      return;
+    if (nextType === 'Body measure') {
+      setDomain('Body composition');
+    } else if (!touchedRef.current.has('domain')) {
+      setDomain(def.domain);
     }
-    if (isAlreadyValidatedOrReady) return;
-    if (!name.trim() && !quality.trim() && !draftId) return;
-
-    setLibrarySaveStatus({ state: 'saving' });
-    const t = window.setTimeout(() => {
-      const res = saveTestDraft(buildPayload(), draftId, step as 1 | 2 | 3 | 4 | 5);
-      if (res.ok && res.testId) {
-        if (!draftId) setDraftId(res.testId);
-      } else {
-        setLibrarySaveStatus({ state: 'error' });
-      }
-    }, 350);
-    return () => window.clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    name,
-    type,
-    quality,
-    domain,
-    sports,
-    mainMeasureName,
-    unit,
-    direction,
-    decimals,
-    attempts,
-    countingRule,
-    validMin,
-    validMax,
-    bodyMeasureMethod,
-    ratingLevels,
-    ratingCriteria,
-    sides,
-    calculationType,
-    extraMeasures,
-    instructions,
-    protocol,
-    safety,
-    equipment,
-    conditions,
-    ageMin,
-    ageMax,
-    collaboratorIds,
-    validatorId,
-    step,
-  ]);
+  };
 
   const persistNow = (targetStep: number): string | undefined => {
     if (isAlreadyValidatedOrReady && existing) {
@@ -365,11 +342,23 @@ export function TestBuilderPage({
     }
   };
 
-  const handleSaveAndExit = () => {
+  const handleSaveDraftAndOpenDetail = () => {
+    const allErrs = validateTestDraft(buildPayload(), libraryTests, draftId);
+    setErrors(allErrs);
+    if (allErrs.length > 0) {
+      if (allErrs.some((e) => e.field === 'test-valid-min' || e.field === 'test-main-measure' || e.field.startsWith('extra-measure-'))) {
+        setMoreMeasuresOpen(true);
+      }
+      if (allErrs.some((e) => e.field === 'test-age-min')) {
+        setMoreInstrOpen(true);
+      }
+      showErrorToast(allErrs[0].message);
+      return;
+    }
     const savedId = persistNow(step);
     if (savedId) {
-      showActionToast(`Draft saved at step ${step} of 5`);
-      onClose();
+      showActionToast('Test draft saved');
+      onClose(savedId);
     }
   };
 
@@ -400,7 +389,7 @@ export function TestBuilderPage({
       return;
     }
     showActionToast('Test marked Ready and available for batteries');
-    onClose();
+    onClose(id);
   };
 
   return (
@@ -480,6 +469,11 @@ export function TestBuilderPage({
                 placeholder="e.g., 20m Sprint (Timing Gates)"
                 className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
               />
+              {fieldError('test-name') && (
+                <div className="text-[11px] text-rose-600 dark:text-rose-400">
+                  {fieldError('test-name')}
+                </div>
+              )}
             </div>
 
             <div className="space-y-1.5">
@@ -499,12 +493,17 @@ export function TestBuilderPage({
                   </option>
                 ))}
               </select>
+              {fieldError('test-type') && (
+                <div className="text-[11px] text-rose-600 dark:text-rose-400">
+                  {fieldError('test-type')}
+                </div>
+              )}
               <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
                 <Sparkles className="h-3 w-3 text-indigo-500" />
                 <span>
-                  &ldquo;Default&rdquo; starting values: {TEST_TYPE_DEFAULTS[type].unit} ·{' '}
+                  Starting values: {TEST_TYPE_DEFAULTS[type].unit} ·{' '}
                   {TEST_TYPE_DEFAULTS[type].direction} · {TEST_TYPE_DEFAULTS[type].attempts}{' '}
-                  attempt(s) ({TEST_TYPE_DEFAULTS[type].countingRule}). Typed fields are never overwritten.
+                  attempt(s) ({TEST_TYPE_DEFAULTS[type].countingRule}). Typed fields are kept.
                 </span>
               </div>
             </div>
@@ -520,20 +519,26 @@ export function TestBuilderPage({
                 placeholder="e.g., Acceleration speed, Lower-body power"
                 className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
               />
+              {fieldError('test-quality') && (
+                <div className="text-[11px] text-rose-600 dark:text-rose-400">
+                  {fieldError('test-quality')}
+                </div>
+              )}
             </div>
 
             <div className="space-y-1.5">
               <label htmlFor="test-domain" className="font-medium text-slate-800 dark:text-slate-200">
-                Domain *
+                Domain * {type === 'Body measure' ? '(automatic for Body measure)' : ''}
               </label>
               <select
                 id="test-domain"
-                value={domain}
+                disabled={type === 'Body measure'}
+                value={type === 'Body measure' ? 'Body composition' : domain}
                 onChange={(e) => {
                   touchedRef.current.add('domain');
                   setDomain(e.target.value as LibraryTestDomain);
                 }}
-                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs disabled:opacity-70 dark:border-slate-700 dark:bg-slate-800"
               >
                 {LIBRARY_TEST_DOMAINS.map((d) => (
                   <option key={d} value={d}>
@@ -577,7 +582,7 @@ export function TestBuilderPage({
       {/* STEP 2: MEASURES */}
       {step === 2 && (
         <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-5 text-xs dark:border-slate-800 dark:bg-slate-900">
-          {domain === 'Body composition' && (
+          {(domain === 'Body composition' || type === 'Body measure') && (
             <div className="rounded-lg border border-indigo-200 bg-indigo-50/70 p-3.5 space-y-2 dark:border-indigo-800 dark:bg-indigo-950/40">
               <label
                 htmlFor="test-body-method"
@@ -598,6 +603,11 @@ export function TestBuilderPage({
                   </option>
                 ))}
               </select>
+              {fieldError('test-body-method') && (
+                <div className="text-[11px] text-rose-600 dark:text-rose-400">
+                  {fieldError('test-body-method')}
+                </div>
+              )}
             </div>
           )}
 
@@ -621,6 +631,11 @@ export function TestBuilderPage({
                     onChange={(e) => setRatingLevels(Number(e.target.value))}
                     className="w-32 rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono tabular-nums dark:border-slate-700 dark:bg-slate-800"
                   />
+                  {fieldError('test-rating-levels') && (
+                    <div className="text-[11px] text-rose-600 dark:text-rose-400">
+                      {fieldError('test-rating-levels')}
+                    </div>
+                  )}
                 </div>
                 <div className="space-y-1.5">
                   <label className="font-medium text-slate-800 dark:text-slate-200">
@@ -641,7 +656,7 @@ export function TestBuilderPage({
                 </div>
               </div>
 
-              <div className="space-y-2.5">
+              <div id="test-rating-criteria" className="space-y-2.5">
                 <div className="flex items-center justify-between">
                   <div className="font-semibold text-slate-900 dark:text-slate-100">
                     Rating criteria ({ratingCriteria.length} / 20)
@@ -757,6 +772,11 @@ export function TestBuilderPage({
                   }}
                   className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800"
                 />
+                {fieldError('test-unit') && (
+                  <div className="text-[11px] text-rose-600 dark:text-rose-400">
+                    {fieldError('test-unit')}
+                  </div>
+                )}
               </div>
 
               <div className="space-y-1.5">
@@ -764,7 +784,7 @@ export function TestBuilderPage({
                   htmlFor="test-direction"
                   className="font-medium text-slate-800 dark:text-slate-200"
                 >
-                  Direction *
+                  Better direction *
                 </label>
                 <select
                   id="test-direction"
@@ -805,6 +825,11 @@ export function TestBuilderPage({
                     </option>
                   ))}
                 </select>
+                {fieldError('test-decimals') && (
+                  <div className="text-[11px] text-rose-600 dark:text-rose-400">
+                    {fieldError('test-decimals')}
+                  </div>
+                )}
               </div>
 
               <div className="space-y-1.5">
@@ -828,6 +853,11 @@ export function TestBuilderPage({
                   }}
                   className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono tabular-nums disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800"
                 />
+                {fieldError('test-attempts') && (
+                  <div className="text-[11px] text-rose-600 dark:text-rose-400">
+                    {fieldError('test-attempts')}
+                  </div>
+                )}
               </div>
 
               <div className="space-y-1.5">
@@ -849,8 +879,44 @@ export function TestBuilderPage({
                 >
                   <option value="Best">Best</option>
                   <option value="Last">Last</option>
-                  <option value="Average">Average</option>
+                  <option value="Average">Mean</option>
+                  <option value="Median">Median</option>
+                  <option value="Sum">Sum</option>
                 </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1.5">
+                  <label htmlFor="test-valid-min" className="font-medium text-slate-800 dark:text-slate-200">
+                    Valid min (opt.)
+                  </label>
+                  <input
+                    id="test-valid-min"
+                    type="number"
+                    step="any"
+                    value={validMin}
+                    onChange={(e) => setValidMin(e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono tabular-nums dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label htmlFor="test-valid-max" className="font-medium text-slate-800 dark:text-slate-200">
+                    Valid max (opt.)
+                  </label>
+                  <input
+                    id="test-valid-max"
+                    type="number"
+                    step="any"
+                    value={validMax}
+                    onChange={(e) => setValidMax(e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono tabular-nums dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+                {fieldError('test-valid-min') && (
+                  <div className="col-span-2 text-[11px] text-rose-600 dark:text-rose-400">
+                    {fieldError('test-valid-min')}
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -871,47 +937,29 @@ export function TestBuilderPage({
                 <span>More settings: {moreMeasuresFilledCount} filled</span>
               </span>
               <span className="text-[11px] text-slate-500">
-                Optional range, sides, calculations, extra measures
+                Main measure name, sides, calculations, extra measures
               </span>
             </button>
 
             {moreMeasuresOpen && (
               <div className="border-t border-slate-200 p-3.5 space-y-4 dark:border-slate-800">
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <div className="space-y-1">
-                    <label className="font-medium">Main measure label (optional)</label>
+                  <div className="space-y-1 sm:col-span-3">
+                    <label htmlFor="test-main-measure" className="font-medium">
+                      Main measure name {extraMeasures.length >= 1 ? '* (required with 2+ measures)' : '(optional)'}
+                    </label>
                     <input
+                      id="test-main-measure"
                       value={mainMeasureName}
                       onChange={(e) => setMainMeasureName(e.target.value)}
                       placeholder="e.g., Jump height"
-                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-800"
+                      className="w-full max-w-sm rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-800"
                     />
-                  </div>
-                  <div className="space-y-1">
-                    <label htmlFor="test-valid-min" className="font-medium">
-                      Valid minimum (optional)
-                    </label>
-                    <input
-                      id="test-valid-min"
-                      type="number"
-                      step="any"
-                      value={validMin}
-                      onChange={(e) => setValidMin(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono tabular-nums dark:border-slate-700 dark:bg-slate-800"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label htmlFor="test-valid-max" className="font-medium">
-                      Valid maximum (optional)
-                    </label>
-                    <input
-                      id="test-valid-max"
-                      type="number"
-                      step="any"
-                      value={validMax}
-                      onChange={(e) => setValidMax(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono tabular-nums dark:border-slate-700 dark:bg-slate-800"
-                    />
+                    {fieldError('test-main-measure') && (
+                      <div className="text-[11px] text-rose-600 dark:text-rose-400">
+                        {fieldError('test-main-measure')}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -1066,6 +1114,11 @@ export function TestBuilderPage({
                 placeholder="Write step-by-step tester instructions, warm-up rules, and trial termination criteria..."
                 className="w-full rounded-lg border border-slate-200 bg-white p-3 text-xs dark:border-slate-700 dark:bg-slate-800"
               />
+              {fieldError('test-instructions') && (
+                <div className="text-[11px] text-rose-600 dark:text-rose-400">
+                  {fieldError('test-instructions')}
+                </div>
+              )}
             </div>
 
             <div className="rounded-lg border border-slate-200 dark:border-slate-800">
@@ -1126,13 +1179,21 @@ export function TestBuilderPage({
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="font-medium">Min age (optional)</label>
+                    <label htmlFor="test-age-min" className="font-medium">
+                      Min age (optional)
+                    </label>
                     <input
+                      id="test-age-min"
                       type="number"
                       value={ageMin}
                       onChange={(e) => setAgeMin(e.target.value)}
                       className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono dark:border-slate-700 dark:bg-slate-800"
                     />
+                    {fieldError('test-age-min') && (
+                      <div className="text-[11px] text-rose-600 dark:text-rose-400">
+                        {fieldError('test-age-min')}
+                      </div>
+                    )}
                   </div>
                   <div className="space-y-1">
                     <label className="font-medium">Max age (optional)</label>
@@ -1382,8 +1443,8 @@ export function TestBuilderPage({
         onRetrySave={() => persistNow(step)}
         leftActions={
           <>
-            <Button type="button" size="sm" variant="outline" onClick={handleSaveAndExit}>
-              Save and exit
+            <Button type="button" size="sm" variant="outline" onClick={handleSaveDraftAndOpenDetail}>
+              Save draft
             </Button>
             {step > 1 && (
               <Button
@@ -1411,7 +1472,7 @@ export function TestBuilderPage({
               Validate test
             </Button>
           ) : (
-            <Button type="button" size="sm" onClick={onClose}>
+            <Button type="button" size="sm" onClick={() => onClose(currentTest?.id)}>
               Done
             </Button>
           )

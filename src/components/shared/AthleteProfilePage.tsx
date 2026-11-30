@@ -3,13 +3,16 @@ import {
   ArrowLeft,
   BookOpen,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Info,
   Lock,
   ShieldAlert,
   Stethoscope,
+  Trophy,
   UserCheck,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -17,6 +20,11 @@ import {
   Legend,
   Line,
   LineChart,
+  PolarAngleAxis,
+  PolarGrid,
+  PolarRadiusAxis,
+  Radar,
+  RadarChart,
   ResponsiveContainer,
   Tooltip as RechartsTooltip,
   XAxis,
@@ -31,7 +39,22 @@ import {
   isCaseReviewOverdue,
   isInCaseCareTeam,
 } from '../../lib/caseRules';
-import { canViewFullDob, canViewLibrary } from '../../lib/libraryRules';
+import {
+  ANTHROPOMETRY_GROUPS,
+  canTestCountInBatteryRanking,
+  canViewFullDob,
+  canViewLibrary,
+  computeQualityRadarData,
+  evaluateResultAgainstBenchmark,
+  formatPlainChangeText,
+  formatResultValue,
+  formatShortMonDate,
+  getAnthropometryGroup,
+  getAthletePublishedResults,
+  getDefaultBenchmarkForTest,
+  getResultDate,
+  isResultComparableTo,
+} from '../../lib/libraryRules';
 import {
   computeAthleteLoadMetrics,
   computeAthleteMonitoring,
@@ -46,9 +69,10 @@ import {
   getSessionSupervisorIds,
 } from '../../lib/privacy';
 import { showActionToast, showErrorToast } from '../../lib/toast';
-import { addDays, formatDateCompact, parseClock } from '../../lib/utils';
+import { addDays, cn, formatDateCompact, parseClock } from '../../lib/utils';
 import { useAmsStore } from '../../store/useAmsStore';
 import type { AttendanceStatus } from '../../types/ams';
+import { ChartCard, LibraryEmptyState, StatusChip } from '../library/LibraryPrimitives';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../ui/card';
 import {
@@ -79,17 +103,25 @@ export function AthleteProfilePage() {
     hooperEntries,
     cases,
     performanceResults,
+    libraryTests,
+    libraryBenchmarks,
+    librarySettings,
+    testResults,
+    athleteTestBaselines,
     demoClock,
     activeRole,
     activeUserId,
     setNav,
     openLibrarySection,
+    openLibraryRankings,
     openCase,
     openSession,
     openProgramme,
     clearOtherUnfit,
     requestMedicalReview,
     assignClinicianToCase,
+    setAthleteTestBaseline,
+    clearAthleteTestBaseline,
   } = useAmsStore();
 
   const [markOpen, setMarkOpen] = useState(false);
@@ -102,9 +134,19 @@ export function AthleteProfilePage() {
   const [assignClinicianId, setAssignClinicianId] = useState('');
   const [assignReason, setAssignReason] = useState('');
   const [activeTab, setActiveTab] = useState('overview');
+  const [perfSubTab, setPerfSubTab] = useState<'overview' | 'detail' | 'anthropometry' | 'history'>('overview');
+  const [selectedDetailTestId, setSelectedDetailTestId] = useState<string>('');
+  const [openAnthroGroups, setOpenAnthroGroups] = useState<Record<string, boolean>>({
+    'Body size': true,
+    Skinfolds: true,
+    Girths: true,
+    Breadths: true,
+  });
 
   useEffect(() => {
     setActiveTab('overview');
+    setPerfSubTab('overview');
+    setSelectedDetailTestId('');
   }, [selectedAthleteId]);
 
   const athlete = athletes.find((a) => a.id === selectedAthleteId);
@@ -225,7 +267,7 @@ export function AthleteProfilePage() {
     )
     .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
 
-  // Performance: Psychology tests visible ONLY to Psychologist
+  // Legacy Performance: Psychology tests visible ONLY to Psychologist
   const visiblePerfResults = performanceResults
     .filter((r) => {
       if (r.athleteId !== athlete.id) return false;
@@ -236,14 +278,136 @@ export function AthleteProfilePage() {
     })
     .sort((a, b) => b.date.localeCompare(a.date));
 
-  const perfMetricsByName = Array.from(
-    visiblePerfResults.reduce((map, item) => {
-      const list = map.get(item.metricName) ?? [];
-      list.push(item);
-      map.set(item.metricName, list);
-      return map;
-    }, new Map<string, typeof visiblePerfResults>())
-  ).filter(([, list]) => list.length >= 2);
+  // Stage 3 Published Library Test Results (Psychology domain visible ONLY to Psychologist)
+  const visiblePublishedResults = useMemo(() => {
+    const raw = getAthletePublishedResults(athlete.id, testResults);
+    return raw.filter((r) => {
+      const test = libraryTests.find((t) => t.id === r.testId);
+      if (!test) return false;
+      if (test.domain === 'Psychology & Cognition' && activeRole !== 'Psychologist') {
+        return false;
+      }
+      return true;
+    });
+  }, [athlete.id, testResults, libraryTests, activeRole]);
+
+  const hideHiddenBenchmarks = !isStaff;
+
+  const qualityRadar = useMemo(
+    () =>
+      computeQualityRadarData({
+        athlete,
+        results: visiblePublishedResults,
+        tests: libraryTests,
+        benchmarks: libraryBenchmarks,
+        hideHiddenBenchmarks,
+      }),
+    [athlete, visiblePublishedResults, libraryTests, libraryBenchmarks, hideHiddenBenchmarks]
+  );
+
+  const testedPerformanceTests = useMemo(() => {
+    const byTest = new Map<string, typeof visiblePublishedResults>();
+    visiblePublishedResults.forEach((r) => {
+      const test = libraryTests.find((t) => t.id === r.testId);
+      if (!test) return;
+      const list = byTest.get(test.id) ?? [];
+      list.push(r);
+      byTest.set(test.id, list);
+    });
+    return Array.from(byTest.entries()).map(([testId, list]) => {
+      const test = libraryTests.find((t) => t.id === testId)!;
+      const sorted = [...list].sort((a, b) => getResultDate(a).localeCompare(getResultDate(b)));
+      const latest = sorted[sorted.length - 1];
+      const baselineKey = `${athlete.id}::${test.id}`;
+      const chosenBaselineId = athleteTestBaselines[baselineKey];
+      const baselineRes = chosenBaselineId
+        ? sorted.find((r) => r.id === chosenBaselineId)
+        : undefined;
+      const previousRes = sorted.length >= 2 ? sorted[sorted.length - 2] : undefined;
+      const comparisonRes =
+        baselineRes && baselineRes.id !== latest.id ? baselineRes : previousRes;
+
+      const changeInfo = formatPlainChangeText({
+        current: latest,
+        comparison: comparisonRes,
+        test,
+        settings: librarySettings,
+      });
+
+      const bmUsed = latest.benchmarkIdUsed
+        ? libraryBenchmarks.find((b) => b.id === latest.benchmarkIdUsed)
+        : getDefaultBenchmarkForTest(test.id, libraryBenchmarks);
+      const bmHidden = Boolean(bmUsed?.hiddenFromAthletes && hideHiddenBenchmarks);
+      const bmLevel = bmHidden
+        ? undefined
+        : latest.benchmarkLevel ??
+          evaluateResultAgainstBenchmark({
+            finalValue: latest.finalValue,
+            athlete,
+            sport: latest.sportUsed ?? athlete.mainSport,
+            benchmark: bmUsed,
+            test,
+          }).level;
+
+      return {
+        test,
+        results: sorted,
+        latest,
+        comparisonRes,
+        isCustomBaseline: Boolean(baselineRes && baselineRes.id !== latest.id),
+        changeInfo,
+        bmLevel,
+        anthroGroup: getAnthropometryGroup(test),
+      };
+    });
+  }, [
+    visiblePublishedResults,
+    libraryTests,
+    athlete,
+    athleteTestBaselines,
+    librarySettings,
+    libraryBenchmarks,
+    hideHiddenBenchmarks,
+  ]);
+
+  const nonAnthroTests = useMemo(
+    () => testedPerformanceTests.filter((item) => !item.anthroGroup),
+    [testedPerformanceTests]
+  );
+  const anthroTests = useMemo(
+    () => testedPerformanceTests.filter((item) => Boolean(item.anthroGroup)),
+    [testedPerformanceTests]
+  );
+
+  const canSetBaseline =
+    activeRole === 'Admin' || activeRole === 'Coach' || activeRole === 'S&C Coach';
+
+  const latestOverviewSummary = useMemo(() => {
+    if (testedPerformanceTests.length > 0) {
+      const sortedLatest = [...testedPerformanceTests].sort((a, b) =>
+        getResultDate(b.latest).localeCompare(getResultDate(a.latest))
+      );
+      const top = sortedLatest[0];
+      return {
+        name: top.test.name,
+        val: formatResultValue(top.latest.finalValue, top.test),
+        meta: `${formatShortMonDate(getResultDate(top.latest))} · ${top.test.domain}`,
+      };
+    }
+    if (visiblePerfResults.length > 0) {
+      return {
+        name: visiblePerfResults[0].metricName,
+        val: `${visiblePerfResults[0].value} ${visiblePerfResults[0].unit}`,
+        meta: `${visiblePerfResults[0].date} · ${visiblePerfResults[0].category}`,
+      };
+    }
+    return null;
+  }, [testedPerformanceTests, visiblePerfResults]);
+
+  const activeDetailEntry =
+    testedPerformanceTests.find((t) => t.test.id === selectedDetailTestId) ??
+    nonAnthroTests[0] ??
+    testedPerformanceTests[0];
 
   const initials = athlete.name
     .split(' ')
@@ -437,18 +601,18 @@ export function AthleteProfilePage() {
                 <CardTitle className="text-xs">Latest Performance</CardTitle>
               </CardHeader>
               <CardContent>
-                {visiblePerfResults.length === 0 ? (
+                {!latestOverviewSummary ? (
                   <div className="text-slate-500">No results recorded</div>
                 ) : (
                   <div>
                     <div className="font-semibold text-slate-900 dark:text-slate-100">
-                      {visiblePerfResults[0].metricName}
+                      {latestOverviewSummary.name}
                     </div>
                     <div className="font-mono text-lg font-semibold tabular-nums text-indigo-600 dark:text-indigo-400">
-                      {visiblePerfResults[0].value} {visiblePerfResults[0].unit}
+                      {latestOverviewSummary.val}
                     </div>
                     <div className="text-[11px] text-slate-400">
-                      {visiblePerfResults[0].date} · {visiblePerfResults[0].category}
+                      {latestOverviewSummary.meta}
                     </div>
                   </div>
                 )}
@@ -1227,75 +1391,580 @@ export function AthleteProfilePage() {
 
         {/* 6. PERFORMANCE */}
         <TabsContent value="performance" className="space-y-4 text-xs">
-          <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 font-medium text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-200">
-            Demo data. Performance module not yet designed
+          {/* Sub-tabs */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2 dark:border-slate-800">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'overview', label: 'Overview' },
+                  { id: 'detail', label: 'Test detail' },
+                  { id: 'anthropometry', label: `Anthropometry (${anthroTests.length})` },
+                  { id: 'history', label: `All results (${visiblePublishedResults.length})` },
+                ] as const
+              ).map((st) => (
+                <button
+                  key={st.id}
+                  type="button"
+                  onClick={() => setPerfSubTab(st.id)}
+                  className={cn(
+                    'rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer',
+                    perfSubTab === st.id
+                      ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                      : 'text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800'
+                  )}
+                >
+                  {st.label}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-2">
+              {canViewLibrary(activeRole) && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-[11px]"
+                  onClick={() =>
+                    openLibraryRankings({
+                      rosterId: athlete.rosterId,
+                      testId: activeDetailEntry?.test.id,
+                    })
+                  }
+                >
+                  <Trophy className="h-3.5 w-3.5" />
+                  <span>Open rankings</span>
+                </Button>
+              )}
+              <StatusChip label="Demo data" tone="neutral" />
+            </div>
           </div>
 
-          {perfMetricsByName.length > 0 && (
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-              {perfMetricsByName.map(([metricName, list]) => {
-                const sorted = [...list].sort((a, b) => a.date.localeCompare(b.date));
-                return (
-                  <Card key={metricName}>
-                    <CardHeader>
-                      <CardTitle>
-                        {metricName} ({sorted[0].unit})
-                      </CardTitle>
-                    </CardHeader>
-                    <CardContent className="h-56">
-                      <ResponsiveContainer width="100%" height="100%">
-                        <LineChart
-                          data={sorted.map((item) => ({
-                            date: item.date.slice(5),
-                            Value: item.value,
-                          }))}
+          {/* 6A. OVERVIEW (Quality Radar + Latest Summary Cards) */}
+          {perfSubTab === 'overview' && (
+            <div className="space-y-4">
+              {qualityRadar.axes.length >= 3 ? (
+                <ChartCard
+                  title="Quality Profile Radar (Normalized Band Score)"
+                  subtitle="Compares latest published performance across qualities mapped to approved Main Bands benchmarks."
+                  summary={`Showing ${qualityRadar.axes.length} performance quality axis(es).${
+                    qualityRadar.unplotted.length > 0
+                      ? ` ${qualityRadar.unplotted.length} test(s) not plotted on radar.`
+                      : ''
+                  }`}
+                  chartSlot={
+                    <ResponsiveContainer width="100%" height={280}>
+                      <RadarChart data={qualityRadar.axes}>
+                        <PolarGrid stroke="#cbd5e1" />
+                        <PolarAngleAxis dataKey="quality" tick={{ fontSize: 11 }} />
+                        <PolarRadiusAxis domain={[0, 100]} tick={{ fontSize: 10 }} />
+                        <RechartsTooltip
+                          formatter={(_val: unknown, _name: unknown, props: { payload?: (typeof qualityRadar.axes)[number] }) => {
+                            const p = props?.payload;
+                            return p ? [`${p.valueDisplay} (${p.bandLabel})`, p.testName] : ['—', ''];
+                          }}
+                        />
+                        <Radar
+                          name={athlete.name}
+                          dataKey="score"
+                          stroke="#4f46e5"
+                          fill="#4f46e5"
+                          fillOpacity={0.28}
+                        />
+                      </RadarChart>
+                    </ResponsiveContainer>
+                  }
+                  tableSlot={
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="border-b border-slate-200 bg-slate-50 text-[11px] text-slate-500 dark:border-slate-800 dark:bg-slate-800/60">
+                          <tr>
+                            <th className="px-3 py-2">Quality</th>
+                            <th className="px-3 py-2">Test</th>
+                            <th className="px-3 py-2 text-right">Latest Value</th>
+                            <th className="px-3 py-2">Band</th>
+                            <th className="px-3 py-2">Date</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {qualityRadar.axes.map((ax) => (
+                            <tr key={ax.testId}>
+                              <td className="px-3 py-2 font-medium">{ax.quality}</td>
+                              <td className="px-3 py-2">{ax.testName}</td>
+                              <td className="px-3 py-2 text-right font-mono tabular-nums">
+                                {ax.valueDisplay}
+                              </td>
+                              <td className="px-3 py-2">
+                                <StatusChip label={ax.bandLabel} tone="indigo" />
+                              </td>
+                              <td className="px-3 py-2 text-slate-500">{ax.date}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  }
+                />
+              ) : (
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+                  Quality Radar requires at least 3 tests with approved Main Bands benchmarks ({qualityRadar.axes.length} available).
+                </div>
+              )}
+
+              {nonAnthroTests.length === 0 ? (
+                <LibraryEmptyState
+                  variant="nothing-yet"
+                  title="No published performance test results yet"
+                  description="Published physical, speed, endurance, and skill test results will appear here."
+                />
+              ) : (
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+                  {nonAnthroTests.map((entry) => (
+                    <div
+                      key={entry.test.id}
+                      className="rounded-xl border border-slate-200 bg-white p-4 space-y-2.5 dark:border-slate-800 dark:bg-slate-900"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-semibold text-sm text-slate-900 dark:text-slate-100 truncate">
+                            {entry.test.name}
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            {entry.test.quality} · {formatShortMonDate(getResultDate(entry.latest))}
+                          </div>
+                        </div>
+                        {entry.bmLevel &&
+                          entry.bmLevel !== 'No benchmark' &&
+                          entry.bmLevel !== 'No matching row' && (
+                            <StatusChip label={entry.bmLevel} tone="indigo" />
+                          )}
+                      </div>
+
+                      <div className="font-mono text-xl font-semibold tabular-nums text-indigo-700 dark:text-indigo-300">
+                        {formatResultValue(entry.latest.finalValue, entry.test)}
+                      </div>
+
+                      <div
+                        className={cn(
+                          'text-[11px]',
+                          entry.changeInfo.tone === 'positive'
+                            ? 'text-emerald-700 dark:text-emerald-300'
+                            : entry.changeInfo.tone === 'negative'
+                            ? 'text-rose-700 dark:text-rose-300'
+                            : 'text-slate-600 dark:text-slate-400'
+                        )}
+                      >
+                        <div>{entry.changeInfo.text}</div>
+                        {entry.changeInfo.helperText && (
+                          <div className="text-amber-700 dark:text-amber-300">
+                            {entry.changeInfo.helperText}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center justify-between pt-1 border-t border-slate-100 dark:border-slate-800">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedDetailTestId(entry.test.id);
+                            setPerfSubTab('detail');
+                          }}
+                          className="text-[11px] font-medium text-indigo-700 hover:underline dark:text-indigo-300 cursor-pointer"
                         >
-                          <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                          <XAxis dataKey="date" tick={{ fontSize: 11 }} />
-                          <YAxis tick={{ fontSize: 11 }} domain={['auto', 'auto']} />
-                          <RechartsTooltip />
-                          <Line type="monotone" dataKey="Value" stroke="#4f46e5" strokeWidth={2} />
-                        </LineChart>
-                      </ResponsiveContainer>
-                    </CardContent>
-                  </Card>
-                );
-              })}
+                          View trend &amp; detail →
+                        </button>
+                        {canViewLibrary(activeRole) &&
+                          canTestCountInBatteryRanking(entry.test).ok && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openLibraryRankings({
+                                  testId: entry.test.id,
+                                  rosterId: athlete.rosterId,
+                                })
+                              }
+                              className="text-[11px] font-medium text-slate-600 hover:text-indigo-700 dark:text-slate-400 dark:hover:text-indigo-300 cursor-pointer"
+                            >
+                              Rankings
+                            </button>
+                          )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
-          <Card>
-            <CardHeader>
-              <CardTitle>Test &amp; Competition Results</CardTitle>
-            </CardHeader>
-            <CardContent className="divide-y divide-slate-100 px-0 dark:divide-slate-800">
-              {visiblePerfResults.length === 0 ? (
-                <div className="px-5 py-4 text-slate-500">
-                  No test or competition results recorded for this athlete.
-                </div>
+          {/* 6B. TEST DETAIL */}
+          {perfSubTab === 'detail' && (
+            <div className="space-y-4">
+              {testedPerformanceTests.length === 0 ? (
+                <LibraryEmptyState
+                  variant="nothing-yet"
+                  title="No published tests to inspect"
+                  description="Publish at least one test result for this athlete to explore trends."
+                />
               ) : (
-                visiblePerfResults.map((res) => (
-                  <div key={res.id} className="flex flex-wrap items-center justify-between gap-2 px-5 py-2.5">
-                    <div>
-                      <div className="flex items-center gap-2 font-medium">
-                        <span>{res.metricName}</span>
-                        <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                          {res.category}
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-medium text-slate-500">Test</label>
+                        <select
+                          value={activeDetailEntry?.test.id ?? ''}
+                          onChange={(e) => setSelectedDetailTestId(e.target.value)}
+                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                        >
+                          {testedPerformanceTests.map((entry) => (
+                            <option key={entry.test.id} value={entry.test.id}>
+                              {entry.test.name} ({entry.results.length} results)
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {canSetBaseline && activeDetailEntry && activeDetailEntry.results.length >= 2 && (
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-medium text-slate-500">
+                            Compare against baseline
+                          </label>
+                          <div className="flex items-center gap-1.5">
+                            <select
+                              value={
+                                athleteTestBaselines[`${athlete.id}::${activeDetailEntry.test.id}`] ?? ''
+                              }
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                if (!val) {
+                                  clearAthleteTestBaseline(athlete.id, activeDetailEntry.test.id);
+                                  showActionToast('Baseline reset to previous result');
+                                } else {
+                                  const out = setAthleteTestBaseline(
+                                    athlete.id,
+                                    activeDetailEntry.test.id,
+                                    val
+                                  );
+                                  if (!out.ok) showErrorToast(out.error ?? 'Cannot set baseline');
+                                  else showActionToast('Comparison baseline updated');
+                                }
+                              }}
+                              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                            >
+                              <option value="">Previous result (default)</option>
+                              {activeDetailEntry.results
+                                .slice(0, -1)
+                                .map((r) => (
+                                  <option key={r.id} value={r.id}>
+                                    {formatShortMonDate(getResultDate(r))} ·{' '}
+                                    {formatResultValue(r.finalValue, activeDetailEntry.test)}
+                                  </option>
+                                ))}
+                            </select>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {canViewLibrary(activeRole) &&
+                      activeDetailEntry &&
+                      canTestCountInBatteryRanking(activeDetailEntry.test).ok && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() =>
+                            openLibraryRankings({
+                              testId: activeDetailEntry.test.id,
+                              rosterId: athlete.rosterId,
+                            })
+                          }
+                        >
+                          <Trophy className="h-3.5 w-3.5" />
+                          <span>Open rankings for this test</span>
+                        </Button>
+                      )}
+                  </div>
+
+                  {activeDetailEntry && (
+                    <ChartCard
+                      title={`${activeDetailEntry.test.name}${
+                        activeDetailEntry.test.unit ? ` (${activeDetailEntry.test.unit})` : ''
+                      }`}
+                      subtitle={`${activeDetailEntry.test.direction} · Latest: ${formatResultValue(
+                        activeDetailEntry.latest.finalValue,
+                        activeDetailEntry.test
+                      )} on ${formatShortMonDate(getResultDate(activeDetailEntry.latest))}`}
+                      summary={`${
+                        activeDetailEntry.isCustomBaseline ? 'Compared to selected baseline: ' : ''
+                      }${activeDetailEntry.changeInfo.text}${
+                        activeDetailEntry.changeInfo.helperText
+                          ? ` — ${activeDetailEntry.changeInfo.helperText}`
+                          : ''
+                      }`}
+                      chartSlot={
+                        <ResponsiveContainer width="100%" height={240}>
+                          <LineChart
+                            data={activeDetailEntry.results.map((r) => ({
+                              date: formatShortMonDate(getResultDate(r)),
+                              value: r.finalValue,
+                              method: r.method ?? 'Standard',
+                              origin: r.origin,
+                            }))}
+                          >
+                            <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                            <XAxis dataKey="date" tick={{ fontSize: 11 }} />
+                            <YAxis tick={{ fontSize: 11 }} domain={['auto', 'auto']} />
+                            <RechartsTooltip />
+                            <Line
+                              type="monotone"
+                              dataKey="value"
+                              name={activeDetailEntry.test.name}
+                              stroke="#4f46e5"
+                              strokeWidth={2}
+                              dot={{ r: 4 }}
+                            />
+                          </LineChart>
+                        </ResponsiveContainer>
+                      }
+                      tableSlot={
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left text-xs">
+                            <thead className="border-b border-slate-200 bg-slate-50 text-[11px] text-slate-500 dark:border-slate-800 dark:bg-slate-800/60">
+                              <tr>
+                                <th className="px-3 py-2">Date</th>
+                                <th className="px-3 py-2 text-right">Value</th>
+                                <th className="px-3 py-2">Method / Version</th>
+                                <th className="px-3 py-2">Origin</th>
+                                <th className="px-3 py-2">Benchmark</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                              {[...activeDetailEntry.results].reverse().map((r) => {
+                                const comparableToLatest = isResultComparableTo(
+                                  r,
+                                  activeDetailEntry.latest,
+                                  activeDetailEntry.test
+                                );
+                                return (
+                                  <tr key={r.id}>
+                                    <td className="px-3 py-2 font-mono">
+                                      {formatShortMonDate(getResultDate(r))}
+                                    </td>
+                                    <td className="px-3 py-2 text-right font-mono font-semibold tabular-nums">
+                                      {formatResultValue(r.finalValue, activeDetailEntry.test)}
+                                    </td>
+                                    <td className="px-3 py-2 text-slate-600 dark:text-slate-300">
+                                      v{r.testVersion}
+                                      {r.method ? ` · ${r.method}` : ''}
+                                      {!comparableToLatest && (
+                                        <span className="ml-1.5 text-[10px] text-amber-700 dark:text-amber-300">
+                                          (not comparable to latest)
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="px-3 py-2">{r.origin}</td>
+                                    <td className="px-3 py-2">
+                                      {hideHiddenBenchmarks
+                                        ? '—'
+                                        : r.benchmarkLevel ?? '—'}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      }
+                    />
+                  )}
+                </>
+              )}
+            </div>
+          )}
+
+          {/* 6C. ANTHROPOMETRY */}
+          {perfSubTab === 'anthropometry' && (
+            <div className="space-y-4">
+              {anthroTests.length === 0 ? (
+                <LibraryEmptyState
+                  variant="nothing-yet"
+                  title="No published body measures"
+                  description="Height, body mass, skinfolds, girths, and breadths appear in collapsible groups once published."
+                />
+              ) : (
+                <>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    {anthroTests.slice(0, 4).map((entry) => (
+                      <div
+                        key={entry.test.id}
+                        className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-1 dark:border-slate-800 dark:bg-slate-900"
+                      >
+                        <div className="text-[11px] text-slate-500">{entry.test.name}</div>
+                        <div className="font-mono text-lg font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                          {formatResultValue(entry.latest.finalValue, entry.test)}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {entry.changeInfo.text}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="space-y-3">
+                    {ANTHROPOMETRY_GROUPS.map((grp) => {
+                      const items = anthroTests.filter((t) => t.anthroGroup === grp);
+                      if (items.length === 0) return null;
+                      const isOpen = openAnthroGroups[grp] ?? true;
+                      return (
+                        <section
+                          key={grp}
+                          className="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900"
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOpenAnthroGroups((prev) => ({ ...prev, [grp]: !isOpen }))
+                            }
+                            className="flex w-full items-center justify-between px-4 py-3 text-left font-semibold text-slate-900 dark:text-slate-100 cursor-pointer"
+                          >
+                            <span>
+                              {grp} ({items.length})
+                            </span>
+                            {isOpen ? (
+                              <ChevronDown className="h-4 w-4 text-slate-500" />
+                            ) : (
+                              <ChevronRight className="h-4 w-4 text-slate-500" />
+                            )}
+                          </button>
+                          {isOpen && (
+                            <div className="border-t border-slate-200 divide-y divide-slate-100 dark:border-slate-800 dark:divide-slate-800">
+                              {items.map((entry) => (
+                                <div
+                                  key={entry.test.id}
+                                  className="flex flex-wrap items-center justify-between gap-2 px-4 py-3"
+                                >
+                                  <div>
+                                    <div className="font-medium text-slate-900 dark:text-slate-100">
+                                      {entry.test.name}
+                                    </div>
+                                    <div className="text-[11px] text-slate-500">
+                                      {formatShortMonDate(getResultDate(entry.latest))} ·{' '}
+                                      {entry.changeInfo.text}
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-2">
+                                    {entry.bmLevel &&
+                                      entry.bmLevel !== 'No benchmark' &&
+                                      entry.bmLevel !== 'No matching row' && (
+                                        <StatusChip label={entry.bmLevel} tone="neutral" />
+                                      )}
+                                    <span className="font-mono font-semibold tabular-nums text-indigo-700 dark:text-indigo-300">
+                                      {formatResultValue(entry.latest.finalValue, entry.test)}
+                                    </span>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </section>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {/* 6D. ALL RESULTS / HISTORY */}
+          {perfSubTab === 'history' && (
+            <div className="space-y-4">
+              <Card>
+                <CardHeader>
+                  <CardTitle>Published Library Test Results ({visiblePublishedResults.length})</CardTitle>
+                </CardHeader>
+                <CardContent className="p-0 overflow-x-auto">
+                  {visiblePublishedResults.length === 0 ? (
+                    <div className="px-5 py-6 text-slate-500">
+                      No published Sports Science Library results recorded for this athlete yet.
+                    </div>
+                  ) : (
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-500 dark:border-slate-800 dark:bg-slate-800/60">
+                        <tr>
+                          <th className="px-4 py-2.5">Date</th>
+                          <th className="px-3 py-2.5">Test</th>
+                          <th className="px-3 py-2.5 text-right">Value</th>
+                          <th className="px-3 py-2.5">Benchmark</th>
+                          <th className="px-3 py-2.5">Origin</th>
+                          <th className="px-4 py-2.5">Method / Version</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {[...visiblePublishedResults].reverse().map((r) => {
+                          const t = libraryTests.find((x) => x.id === r.testId);
+                          if (!t) return null;
+                          const bmUsed = r.benchmarkIdUsed
+                            ? libraryBenchmarks.find((b) => b.id === r.benchmarkIdUsed)
+                            : undefined;
+                          const hideBm = Boolean(bmUsed?.hiddenFromAthletes && hideHiddenBenchmarks);
+                          return (
+                            <tr key={r.id}>
+                              <td className="px-4 py-2.5 font-mono text-slate-600 dark:text-slate-300">
+                                {formatShortMonDate(getResultDate(r))}
+                              </td>
+                              <td className="px-3 py-2.5 font-medium text-slate-900 dark:text-slate-100">
+                                {t.name}
+                              </td>
+                              <td className="px-3 py-2.5 text-right font-mono font-semibold tabular-nums text-indigo-700 dark:text-indigo-300">
+                                {formatResultValue(r.finalValue, t)}
+                              </td>
+                              <td className="px-3 py-2.5">
+                                {hideBm ? '—' : r.benchmarkLevel ?? '—'}
+                              </td>
+                              <td className="px-3 py-2.5">{r.origin}</td>
+                              <td className="px-4 py-2.5 text-slate-500">
+                                v{r.testVersion}
+                                {r.method ? ` · ${r.method}` : ''}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  )}
+                </CardContent>
+              </Card>
+
+              {visiblePerfResults.length > 0 && (
+                <Card>
+                  <CardHeader>
+                    <CardTitle>Competition &amp; Additional Results ({visiblePerfResults.length})</CardTitle>
+                  </CardHeader>
+                  <CardContent className="divide-y divide-slate-100 px-0 dark:divide-slate-800">
+                    {visiblePerfResults.map((res) => (
+                      <div key={res.id} className="flex flex-wrap items-center justify-between gap-2 px-5 py-2.5">
+                        <div>
+                          <div className="flex items-center gap-2 font-medium">
+                            <span>{res.metricName}</span>
+                            <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                              {res.category}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-400">
+                            {res.date}
+                            {res.note ? ` · ${res.note}` : ''}
+                          </div>
+                        </div>
+                        <span className="font-mono text-sm font-semibold tabular-nums text-indigo-700 dark:text-indigo-400">
+                          {res.value} {res.unit}
                         </span>
                       </div>
-                      <div className="text-[11px] text-slate-400">
-                        {res.date}
-                        {res.note ? ` · ${res.note}` : ''}
-                      </div>
-                    </div>
-                    <span className="font-mono text-sm font-semibold tabular-nums text-indigo-700 dark:text-indigo-400">
-                      {res.value} {res.unit}
-                    </span>
-                  </div>
-                ))
+                    ))}
+                  </CardContent>
+                </Card>
               )}
-            </CardContent>
-          </Card>
+            </div>
+          )}
         </TabsContent>
       </Tabs>
 
