@@ -50,6 +50,18 @@ import {
   parseClock,
   timeToMinutes,
 } from '../lib/utils';
+import {
+  canApproveBenchmarks,
+  canCreateLibraryAssets,
+  canEditTest,
+  canManageLibrarySettings,
+  canValidateTest,
+  canViewLibrary,
+  validateAgeGroups,
+  validateBatteryDraft,
+  validateBenchmarkDraft,
+  validateTestDraft,
+} from '../lib/libraryRules';
 import type {
   AppNotification,
   Athlete,
@@ -72,6 +84,10 @@ import type {
   Gender,
   HooperEntry,
   InjuryType,
+  LibraryAgeGroup,
+  LibraryBattery,
+  LibraryBenchmark,
+  LibraryTest,
   MedicalCase,
   NotConductedReason,
   PainValue,
@@ -102,7 +118,53 @@ export type NavSection =
   | 'cases'
   | 'session-detail'
   | 'athlete-profile'
+  | 'library-overview'
+  | 'library-tests'
+  | 'library-batteries'
+  | 'library-benchmarks'
+  | 'library-settings'
   | 'access-denied';
+
+export interface LibraryRouteFilters {
+  testsTab: 'Built-in' | 'Templates' | 'Organisation' | 'My drafts';
+  testsSearch: string;
+  testsDomain: string;
+  testsSport: string;
+  testsType: string;
+  testsState: string;
+  batteriesTab: 'All' | 'Built-in' | 'Organisation' | 'Drafts';
+  batteriesSearch: string;
+  benchmarksTab: 'All' | 'Main' | 'In review' | 'Drafts';
+  benchmarksSearch: string;
+  benchmarksForm: string;
+}
+
+export interface LibraryBuilderContext {
+  mode:
+    | 'none'
+    | 'test-create'
+    | 'test-edit'
+    | 'battery-create'
+    | 'battery-edit'
+    | 'benchmark-create'
+    | 'benchmark-edit';
+  editingId?: string;
+  step?: number;
+}
+
+export const DEFAULT_LIBRARY_FILTERS: LibraryRouteFilters = {
+  testsTab: 'Organisation',
+  testsSearch: '',
+  testsDomain: 'ALL',
+  testsSport: 'ALL',
+  testsType: 'ALL',
+  testsState: 'ALL',
+  batteriesTab: 'All',
+  batteriesSearch: '',
+  benchmarksTab: 'All',
+  benchmarksSearch: '',
+  benchmarksForm: 'ALL',
+};
 
 interface UndoSnapshot {
   label: string;
@@ -123,9 +185,28 @@ export interface AmsStore extends SeedState {
   simulatedViewState: 'ready' | 'loading' | 'error';
   lastUndo: UndoSnapshot | null;
   deletedProgrammeAudits: AuditEntry[];
+  libraryReturnTarget: { nav: NavSection; label: string } | null;
+  libraryRouteFilters: LibraryRouteFilters;
+  libraryBuilderContext: LibraryBuilderContext;
+  librarySaveStatus: { state: 'idle' | 'saving' | 'saved' | 'error'; timeLabel?: string };
 
   // Navigation & Shell
   setNav: (nav: NavSection) => void;
+  openLibrarySection: (
+    nav:
+      | 'library-overview'
+      | 'library-tests'
+      | 'library-batteries'
+      | 'library-benchmarks'
+      | 'library-settings',
+    returnTarget?: { nav: NavSection; label: string } | null
+  ) => void;
+  setLibraryRouteFilters: (partial: Partial<LibraryRouteFilters>) => void;
+  setLibraryBuilderContext: (ctx: LibraryBuilderContext) => void;
+  setLibrarySaveStatus: (status: {
+    state: 'idle' | 'saving' | 'saved' | 'error';
+    timeLabel?: string;
+  }) => void;
   openSession: (sessionId: string) => void;
   openSessionLoad: (sessionId: string) => void;
   openAthleteProfile: (athleteId: string) => void;
@@ -475,6 +556,80 @@ export interface AmsStore extends SeedState {
   // Athlete Return Actions
   athleteAskToReturn: (caseId: string) => void;
   athleteNotReady: (caseId: string, note: string) => void;
+
+  // Sports Science Library (Stage 1)
+  saveTestDraft: (
+    draft: Partial<LibraryTest>,
+    editingId?: string,
+    step?: 1 | 2 | 3 | 4 | 5
+  ) => { ok: boolean; testId?: string; error?: string };
+  copyLibraryTest: (
+    sourceId: string,
+    newName?: string
+  ) => { ok: boolean; testId?: string; error?: string };
+  saveValidatedTestEdit: (
+    testId: string,
+    partial: Partial<LibraryTest>,
+    reason?: string
+  ) => { ok: boolean; clearedValidation?: boolean; error?: string };
+  validateLibraryTest: (testId: string) => { ok: boolean; error?: string };
+  markTestReady: (testId: string) => { ok: boolean; error?: string };
+  toggleTestDisabled: (
+    testId: string,
+    enabled: boolean,
+    reason: string
+  ) => { ok: boolean; error?: string };
+  updateTestSportTags: (testId: string, sports: RosterSport[]) => { ok: boolean; error?: string };
+  createNewTestVersion: (
+    testId: string,
+    comparableToPrev: boolean,
+    reason: string
+  ) => { ok: boolean; testId?: string; error?: string };
+
+  saveBatteryDraft: (
+    draft: Partial<LibraryBattery>,
+    editingId?: string,
+    step?: 1 | 2 | 3 | 4
+  ) => { ok: boolean; batteryId?: string; error?: string };
+  publishBattery: (
+    draft: Partial<LibraryBattery>,
+    editingId?: string
+  ) => { ok: boolean; batteryId?: string; error?: string };
+  copyLibraryBattery: (sourceId: string) => { ok: boolean; batteryId?: string; error?: string };
+
+  saveBenchmarkDraft: (
+    draft: Partial<LibraryBenchmark>,
+    editingId?: string,
+    step?: 1 | 2 | 3 | 4
+  ) => { ok: boolean; benchmarkId?: string; error?: string };
+  submitBenchmarkForReview: (benchmarkId: string) => { ok: boolean; error?: string };
+  approveBenchmark: (
+    benchmarkId: string,
+    makeMain: boolean
+  ) => { ok: boolean; error?: string };
+  rejectBenchmark: (
+    benchmarkId: string,
+    reason: string
+  ) => { ok: boolean; error?: string };
+  setBenchmarkMain: (benchmarkId: string) => { ok: boolean; error?: string };
+  toggleBenchmarkAthleteVisibility: (
+    benchmarkId: string,
+    hiddenFromAthletes: boolean
+  ) => { ok: boolean; error?: string };
+
+  setTestUnusualLimit: (
+    testId: string,
+    minLimit: number | undefined,
+    maxLimit: number | undefined
+  ) => { ok: boolean; error?: string };
+  setTestTypicalError: (
+    testId: string,
+    value: number,
+    unit: string,
+    source: string
+  ) => { ok: boolean; error?: string };
+  saveLibraryAgeGroups: (groups: LibraryAgeGroup[]) => { ok: boolean; error?: string };
+  toggleAdminChecklistItem: (itemId: string) => void;
 }
 
 const uid = (prefix: string) =>
@@ -517,6 +672,10 @@ function captureSnapshot(state: AmsStore, label: string): UndoSnapshot {
       notifications: state.notifications,
       performanceResults: state.performanceResults,
       settings: state.settings,
+      libraryTests: state.libraryTests,
+      libraryBatteries: state.libraryBatteries,
+      libraryBenchmarks: state.libraryBenchmarks,
+      librarySettings: state.librarySettings,
       deletedProgrammeAudits: state.deletedProgrammeAudits,
     },
   };
@@ -931,8 +1090,29 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
   simulatedViewState: 'ready',
   lastUndo: null,
   deletedProgrammeAudits: [],
+  libraryReturnTarget: null,
+  libraryRouteFilters: { ...DEFAULT_LIBRARY_FILTERS },
+  libraryBuilderContext: { mode: 'none' },
+  librarySaveStatus: { state: 'idle' },
 
   setNav: (nav) => set({ activeNav: nav }),
+
+  openLibrarySection: (nav, returnTarget) =>
+    set((s) => ({
+      activeNav: nav,
+      libraryBuilderContext: { mode: 'none' },
+      libraryReturnTarget:
+        returnTarget !== undefined ? returnTarget : s.libraryReturnTarget,
+    })),
+
+  setLibraryRouteFilters: (partial) =>
+    set((s) => ({
+      libraryRouteFilters: { ...s.libraryRouteFilters, ...partial },
+    })),
+
+  setLibraryBuilderContext: (ctx) => set({ libraryBuilderContext: ctx }),
+
+  setLibrarySaveStatus: (status) => set({ librarySaveStatus: status }),
 
   openSession: (sessionId) =>
     set({ selectedSessionId: sessionId, activeNav: 'session-detail' }),
@@ -984,6 +1164,8 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
         selectedSessionId: null,
         selectedProgrammeId: null,
         selectedAthleteId: user.athleteId ?? null,
+        libraryBuilderContext: { mode: 'none' },
+        libraryReturnTarget: null,
       };
     }),
 
@@ -998,6 +1180,8 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
         selectedCaseId: isClinical ? state.selectedCaseId : null,
         selectedSessionId: null,
         selectedProgrammeId: null,
+        libraryBuilderContext: { mode: 'none' },
+        libraryReturnTarget: null,
       };
     }),
 
@@ -1070,6 +1254,10 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
       simulatedViewState: 'ready',
       lastUndo: null,
       deletedProgrammeAudits: [],
+      libraryReturnTarget: null,
+      libraryRouteFilters: { ...DEFAULT_LIBRARY_FILTERS },
+      libraryBuilderContext: { mode: 'none' },
+      librarySaveStatus: { state: 'idle' },
     });
   },
 
@@ -5183,4 +5371,882 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
         ...s.notifications,
       ],
     })),
+
+  // ==========================================
+  // Sports Science Library (Stage 1) Actions
+  // ==========================================
+
+  saveTestDraft: (draft, editingId, step) => {
+    const state = get();
+    if (!canCreateLibraryAssets(state.activeRole)) {
+      return { ok: false, error: 'Your active role cannot create or edit tests.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    const now = state.demoClock;
+
+    if (editingId) {
+      const existing = state.libraryTests.find((t) => t.id === editingId);
+      if (!existing) return { ok: false, error: 'Test not found.' };
+      if (!canEditTest(existing, state.activeUserId, state.activeRole)) {
+        return { ok: false, error: 'You do not have permission to edit this test.' };
+      }
+      const next: LibraryTest = {
+        ...existing,
+        ...draft,
+        origin: 'Custom',
+        isTemplate: false,
+        state: 'Draft',
+        draftStep: step ?? existing.draftStep ?? 1,
+        updatedAt: now,
+        audit: [
+          ...existing.audit,
+          makeAudit(state, 'Test Draft', existing.state, 'Draft updated'),
+        ],
+      };
+      set((s) => ({
+        libraryTests: s.libraryTests.map((t) => (t.id === editingId ? next : t)),
+        librarySaveStatus: { state: 'saved', timeLabel: now.slice(11, 16) },
+      }));
+      return { ok: true, testId: editingId };
+    }
+
+    const newId = uid('test');
+    const created: LibraryTest = {
+      id: newId,
+      name: (draft.name ?? 'Untitled Draft Test').trim() || 'Untitled Draft Test',
+      origin: 'Custom',
+      isTemplate: false,
+      copiedFromId: draft.copiedFromId,
+      copiedFromName: draft.copiedFromName,
+      type: draft.type ?? 'Distance or height',
+      quality: draft.quality ?? '',
+      domain: draft.domain ?? 'Strength & Power',
+      sports: draft.sports ?? [],
+      unit: draft.unit ?? 'cm',
+      direction: draft.direction ?? 'Higher is better',
+      validMin: draft.validMin,
+      validMax: draft.validMax,
+      decimals: (draft.decimals ?? 1) as 0 | 1 | 2 | 3,
+      attempts: draft.attempts ?? 3,
+      countingRule: draft.countingRule ?? 'Best',
+      instructions: draft.instructions ?? '',
+      bodyMeasureMethod: draft.bodyMeasureMethod,
+      ratingConfig: draft.ratingConfig,
+      mainMeasureName: draft.mainMeasureName,
+      extraMeasures: draft.extraMeasures ?? [],
+      sides: draft.sides ?? 'None',
+      calculationType: draft.calculationType ?? 'None',
+      protocol: draft.protocol,
+      safety: draft.safety,
+      equipment: draft.equipment,
+      conditions: draft.conditions,
+      ageMin: draft.ageMin,
+      ageMax: draft.ageMax,
+      state: 'Draft',
+      enabled: true,
+      draftStep: step ?? 1,
+      collaboratorIds: draft.collaboratorIds ?? [],
+      validatorId: draft.validatorId,
+      version: 1,
+      createdById: state.activeUserId,
+      createdByName: actor?.name ?? 'Staff',
+      createdAt: now,
+      updatedAt: now,
+      audit: [makeAudit(state, 'Test', 'None', 'Draft created')],
+    };
+
+    set((s) => ({
+      libraryTests: [created, ...s.libraryTests],
+      librarySaveStatus: { state: 'saved', timeLabel: now.slice(11, 16) },
+    }));
+    return { ok: true, testId: newId };
+  },
+
+  copyLibraryTest: (sourceId, newName) => {
+    const state = get();
+    if (!canCreateLibraryAssets(state.activeRole)) {
+      return { ok: false, error: 'Your active role cannot copy tests.' };
+    }
+    const src = state.libraryTests.find((t) => t.id === sourceId);
+    if (!src) return { ok: false, error: 'Source test not found.' };
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    const now = state.demoClock;
+
+    const baseName =
+      newName?.trim() ||
+      `${src.name.replace(/\s*\(Template\)\s*$/i, '')} (Copy)`;
+    let uniqueName = baseName;
+    let counter = 2;
+    while (
+      state.libraryTests.some(
+        (t) => t.name.trim().toLowerCase() === uniqueName.toLowerCase()
+      )
+    ) {
+      uniqueName = `${baseName} ${counter++}`;
+    }
+
+    const newId = uid('test');
+    const copied: LibraryTest = {
+      ...src,
+      id: newId,
+      name: uniqueName,
+      origin: 'Custom',
+      isTemplate: false,
+      copiedFromId: src.id,
+      copiedFromName: src.name,
+      instructions:
+        src.instructions === 'Content not yet written' ? '' : src.instructions,
+      state: 'Draft',
+      enabled: true,
+      draftStep: 1,
+      collaboratorIds: [state.activeUserId],
+      validatorId: undefined,
+      validatedById: undefined,
+      validatedByName: undefined,
+      validatedAt: undefined,
+      selfValidated: false,
+      hasResults: false,
+      version: 1,
+      previousVersionId: undefined,
+      comparableToPrev: undefined,
+      createdById: state.activeUserId,
+      createdByName: actor?.name ?? 'Staff',
+      createdAt: now,
+      updatedAt: now,
+      audit: [
+        makeAudit(state, 'Test', src.name, `Copied from ${src.name} as Draft`),
+      ],
+    };
+
+    set((s) => ({
+      libraryTests: [copied, ...s.libraryTests],
+    }));
+    return { ok: true, testId: newId };
+  },
+
+  saveValidatedTestEdit: (testId, partial, reason) => {
+    const state = get();
+    const existing = state.libraryTests.find((t) => t.id === testId);
+    if (!existing) return { ok: false, error: 'Test not found.' };
+    if (!canEditTest(existing, state.activeUserId, state.activeRole)) {
+      return { ok: false, error: 'You do not have permission to edit this test.' };
+    }
+
+    const keyChanged =
+      (partial.type !== undefined && partial.type !== existing.type) ||
+      (partial.unit !== undefined && partial.unit !== existing.unit) ||
+      (partial.direction !== undefined && partial.direction !== existing.direction) ||
+      (partial.decimals !== undefined && partial.decimals !== existing.decimals) ||
+      (partial.attempts !== undefined && partial.attempts !== existing.attempts) ||
+      (partial.countingRule !== undefined && partial.countingRule !== existing.countingRule) ||
+      (partial.sides !== undefined && partial.sides !== existing.sides) ||
+      (partial.calculationType !== undefined &&
+        partial.calculationType !== existing.calculationType);
+
+    if (existing.hasResults && keyChanged) {
+      return {
+        ok: false,
+        error:
+          'This test already has recorded results. Start a new version to change measurement settings.',
+      };
+    }
+
+    const merged: LibraryTest = {
+      ...existing,
+      ...partial,
+      updatedAt: state.demoClock,
+    };
+
+    const errs = validateTestDraft(merged, state.libraryTests, testId);
+    if (errs.length > 0) {
+      return { ok: false, error: errs[0].message };
+    }
+
+    const shouldClearValidation =
+      keyChanged && (existing.state === 'Validated' || existing.state === 'Ready');
+
+    const updated: LibraryTest = {
+      ...merged,
+      state: shouldClearValidation ? 'Draft' : existing.state,
+      validatedById: shouldClearValidation ? undefined : existing.validatedById,
+      validatedByName: shouldClearValidation ? undefined : existing.validatedByName,
+      validatedAt: shouldClearValidation ? undefined : existing.validatedAt,
+      selfValidated: shouldClearValidation ? false : existing.selfValidated,
+      draftStep: shouldClearValidation ? 4 : existing.draftStep,
+      audit: [
+        ...existing.audit,
+        makeAudit(
+          state,
+          shouldClearValidation ? 'Validation Cleared' : 'Test Updated',
+          existing.state,
+          shouldClearValidation ? 'Draft (key settings edited)' : existing.state,
+          reason
+        ),
+      ],
+    };
+
+    set((s) => ({
+      libraryTests: s.libraryTests.map((t) => (t.id === testId ? updated : t)),
+    }));
+    return { ok: true, clearedValidation: shouldClearValidation };
+  },
+
+  validateLibraryTest: (testId) => {
+    const state = get();
+    const target = state.libraryTests.find((t) => t.id === testId);
+    if (!target) return { ok: false, error: 'Test not found.' };
+    if (target.isTemplate || target.origin === 'Built-in') {
+      return {
+        ok: false,
+        error: 'Templates and Built-in tests cannot be validated directly; copy existing first.',
+      };
+    }
+    if (!canValidateTest(target, state.activeUserId, state.activeRole)) {
+      return { ok: false, error: 'You are not allowed to validate this test.' };
+    }
+    const errs = validateTestDraft(target, state.libraryTests, testId);
+    if (errs.length > 0) {
+      return { ok: false, error: errs[0].message };
+    }
+    if (!target.instructions.trim() || target.instructions === 'Content not yet written') {
+      return {
+        ok: false,
+        error: 'Complete the test instructions before validating.',
+      };
+    }
+
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    const selfVal = target.createdById === state.activeUserId;
+
+    set((s) => ({
+      libraryTests: s.libraryTests.map((t) =>
+        t.id === testId
+          ? {
+              ...t,
+              state: 'Validated',
+              validatedById: state.activeUserId,
+              validatedByName: actor?.name ?? 'Staff',
+              validatedAt: state.demoClock,
+              selfValidated: selfVal,
+              draftStep: 5,
+              updatedAt: state.demoClock,
+              audit: [
+                ...t.audit,
+                makeAudit(
+                  state,
+                  'Validation',
+                  t.state,
+                  selfVal ? 'Validated by creator' : 'Validated'
+                ),
+              ],
+            }
+          : t
+      ),
+    }));
+    return { ok: true };
+  },
+
+  markTestReady: (testId) => {
+    const state = get();
+    const target = state.libraryTests.find((t) => t.id === testId);
+    if (!target) return { ok: false, error: 'Test not found.' };
+    if (target.isTemplate) {
+      return { ok: false, error: 'A template cannot be marked Ready until copied and validated.' };
+    }
+    if (target.state !== 'Validated') {
+      return { ok: false, error: 'Validate this test before marking it Ready.' };
+    }
+    if (!canEditTest(target, state.activeUserId, state.activeRole) && !canManageLibrarySettings(state.activeRole)) {
+      return { ok: false, error: 'Only the creator, a collaborator, or Admin can mark this test Ready.' };
+    }
+
+    set((s) => ({
+      libraryTests: s.libraryTests.map((t) =>
+        t.id === testId
+          ? {
+              ...t,
+              state: 'Ready',
+              draftStep: undefined,
+              updatedAt: state.demoClock,
+              audit: [...t.audit, makeAudit(state, 'State', t.state, 'Ready')],
+            }
+          : t
+      ),
+    }));
+    return { ok: true };
+  },
+
+  toggleTestDisabled: (testId, enabled, reason) => {
+    const state = get();
+    if (!canManageLibrarySettings(state.activeRole)) {
+      return { ok: false, error: 'Admin only.' };
+    }
+    if (!reason || reason.trim().length < 5) {
+      return { ok: false, error: 'Enter a reason of at least 5 characters.' };
+    }
+    set((s) => ({
+      libraryTests: s.libraryTests.map((t) => {
+        if (t.id !== testId) return t;
+        const nextState = enabled
+          ? t.origin === 'Built-in'
+            ? 'Ready'
+            : t.validatedById
+            ? 'Ready'
+            : 'Draft'
+          : 'Disabled';
+        return {
+          ...t,
+          enabled,
+          state: nextState,
+          updatedAt: state.demoClock,
+          audit: [
+            ...t.audit,
+            makeAudit(
+              state,
+              'Availability',
+              t.enabled ? 'Enabled' : 'Disabled',
+              enabled ? 'Enabled' : 'Disabled',
+              reason.trim()
+            ),
+          ],
+        };
+      }),
+    }));
+    return { ok: true };
+  },
+
+  updateTestSportTags: (testId, sports) => {
+    const state = get();
+    if (!canManageLibrarySettings(state.activeRole)) {
+      return { ok: false, error: 'Admin only.' };
+    }
+    set((s) => ({
+      libraryTests: s.libraryTests.map((t) =>
+        t.id === testId
+          ? {
+              ...t,
+              sports,
+              updatedAt: state.demoClock,
+              audit: [
+                ...t.audit,
+                makeAudit(state, 'Sports', t.sports.join(', ') || 'All', sports.join(', ') || 'All'),
+              ],
+            }
+          : t
+      ),
+    }));
+    return { ok: true };
+  },
+
+  createNewTestVersion: (testId, comparableToPrev, reason) => {
+    const state = get();
+    if (!canCreateLibraryAssets(state.activeRole)) {
+      return { ok: false, error: 'Permission denied.' };
+    }
+    const prev = state.libraryTests.find((t) => t.id === testId);
+    if (!prev) return { ok: false, error: 'Original test not found.' };
+    if (!reason || reason.trim().length < 5) {
+      return { ok: false, error: 'Enter a reason of at least 5 characters.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    const newId = uid('test');
+    const nextVer: LibraryTest = {
+      ...prev,
+      id: newId,
+      name: `${prev.name.replace(/\s+v\d+$/i, '')} v${prev.version + 1}`,
+      origin: 'Custom',
+      isTemplate: false,
+      state: 'Draft',
+      draftStep: 2,
+      version: prev.version + 1,
+      previousVersionId: prev.id,
+      comparableToPrev,
+      hasResults: false,
+      validatedById: undefined,
+      validatedByName: undefined,
+      validatedAt: undefined,
+      selfValidated: false,
+      createdById: state.activeUserId,
+      createdByName: actor?.name ?? 'Staff',
+      createdAt: state.demoClock,
+      updatedAt: state.demoClock,
+      audit: [
+        makeAudit(
+          state,
+          'Version',
+          `v${prev.version}`,
+          `v${prev.version + 1} (${comparableToPrev ? 'Comparable' : 'Not comparable'})`,
+          reason.trim()
+        ),
+      ],
+    };
+
+    set((s) => ({
+      libraryTests: [nextVer, ...s.libraryTests],
+    }));
+    return { ok: true, testId: newId };
+  },
+
+  saveBatteryDraft: (draft, editingId, step) => {
+    const state = get();
+    if (!canCreateLibraryAssets(state.activeRole)) {
+      return { ok: false, error: 'Permission denied.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    const now = state.demoClock;
+
+    if (editingId) {
+      const existing = state.libraryBatteries.find((b) => b.id === editingId);
+      if (!existing) return { ok: false, error: 'Battery not found.' };
+      if (existing.origin === 'Built-in') {
+        return { ok: false, error: 'Built-in batteries are read-only; copy existing first.' };
+      }
+      const next: LibraryBattery = {
+        ...existing,
+        ...draft,
+        origin: 'Custom',
+        state: 'Draft',
+        draftStep: step ?? existing.draftStep ?? 1,
+        updatedAt: now,
+        audit: [...existing.audit, makeAudit(state, 'Battery', existing.state, 'Draft saved')],
+      };
+      set((s) => ({
+        libraryBatteries: s.libraryBatteries.map((b) => (b.id === editingId ? next : b)),
+        librarySaveStatus: { state: 'saved', timeLabel: now.slice(11, 16) },
+      }));
+      return { ok: true, batteryId: editingId };
+    }
+
+    const newId = uid('bat');
+    const created: LibraryBattery = {
+      id: newId,
+      name: (draft.name ?? 'Untitled Battery').trim() || 'Untitled Battery',
+      origin: 'Custom',
+      description: draft.description,
+      sports: draft.sports ?? [],
+      ageMin: draft.ageMin,
+      ageMax: draft.ageMax,
+      state: 'Draft',
+      draftStep: step ?? 1,
+      tests: draft.tests ?? [],
+      variants: draft.variants ?? [],
+      overallRanking: draft.overallRanking ?? { enabled: false, weights: {} },
+      createdById: state.activeUserId,
+      createdByName: actor?.name ?? 'Staff',
+      createdAt: now,
+      updatedAt: now,
+      audit: [makeAudit(state, 'Battery', 'None', 'Draft created')],
+    };
+
+    set((s) => ({
+      libraryBatteries: [created, ...s.libraryBatteries],
+      librarySaveStatus: { state: 'saved', timeLabel: now.slice(11, 16) },
+    }));
+    return { ok: true, batteryId: newId };
+  },
+
+  publishBattery: (draft, editingId) => {
+    const state = get();
+    if (!canCreateLibraryAssets(state.activeRole)) {
+      return { ok: false, error: 'Permission denied.' };
+    }
+    const errs = validateBatteryDraft(
+      draft,
+      state.libraryTests,
+      state.libraryBatteries,
+      state.librarySettings,
+      editingId
+    );
+    if (errs.length > 0) {
+      return { ok: false, error: errs[0].message };
+    }
+    const saved = get().saveBatteryDraft(draft, editingId, 4);
+    if (!saved.ok || !saved.batteryId) return saved;
+    const bid = saved.batteryId;
+
+    set((s) => ({
+      libraryBatteries: s.libraryBatteries.map((b) =>
+        b.id === bid
+          ? {
+              ...b,
+              state: 'Ready',
+              draftStep: undefined,
+              updatedAt: state.demoClock,
+              audit: [...b.audit, makeAudit(state, 'State', b.state, 'Ready')],
+            }
+          : b
+      ),
+    }));
+    return { ok: true, batteryId: bid };
+  },
+
+  copyLibraryBattery: (sourceId) => {
+    const state = get();
+    if (!canCreateLibraryAssets(state.activeRole)) {
+      return { ok: false, error: 'Permission denied.' };
+    }
+    const src = state.libraryBatteries.find((b) => b.id === sourceId);
+    if (!src) return { ok: false, error: 'Source battery not found.' };
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    const baseName = `${src.name} (Copy)`;
+    let uniqueName = baseName;
+    let c = 2;
+    while (
+      state.libraryBatteries.some(
+        (b) => b.name.trim().toLowerCase() === uniqueName.toLowerCase()
+      )
+    ) {
+      uniqueName = `${baseName} ${c++}`;
+    }
+    const newId = uid('bat');
+    const copied: LibraryBattery = {
+      ...src,
+      id: newId,
+      name: uniqueName,
+      origin: 'Custom',
+      state: 'Draft',
+      draftStep: 1,
+      createdById: state.activeUserId,
+      createdByName: actor?.name ?? 'Staff',
+      createdAt: state.demoClock,
+      updatedAt: state.demoClock,
+      audit: [makeAudit(state, 'Battery', src.name, `Copied from ${src.name}`)],
+    };
+    set((s) => ({
+      libraryBatteries: [copied, ...s.libraryBatteries],
+    }));
+    return { ok: true, batteryId: newId };
+  },
+
+  saveBenchmarkDraft: (draft, editingId, step) => {
+    const state = get();
+    if (!canCreateLibraryAssets(state.activeRole)) {
+      return { ok: false, error: 'Permission denied.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    const now = state.demoClock;
+
+    if (editingId) {
+      const existing = state.libraryBenchmarks.find((b) => b.id === editingId);
+      if (!existing) return { ok: false, error: 'Benchmark not found.' };
+      if (existing.state === 'Approved' && !canApproveBenchmarks(state.activeRole)) {
+        return { ok: false, error: 'Only an Admin can modify an Approved benchmark.' };
+      }
+      const next: LibraryBenchmark = {
+        ...existing,
+        ...draft,
+        state: 'Draft',
+        isMain: false,
+        draftStep: step ?? existing.draftStep ?? 1,
+        updatedAt: now,
+        audit: [...existing.audit, makeAudit(state, 'Benchmark', existing.state, 'Draft saved')],
+      };
+      set((s) => ({
+        libraryBenchmarks: s.libraryBenchmarks.map((b) => (b.id === editingId ? next : b)),
+        librarySaveStatus: { state: 'saved', timeLabel: now.slice(11, 16) },
+      }));
+      return { ok: true, benchmarkId: editingId };
+    }
+
+    const newId = uid('bm');
+    const created: LibraryBenchmark = {
+      id: newId,
+      name: (draft.name ?? 'Untitled Benchmark (Demo data)').trim(),
+      testId: draft.testId ?? '',
+      measureKey: draft.measureKey ?? 'main',
+      criterionId: draft.criterionId,
+      source: draft.source ?? '',
+      form: draft.form ?? 'Bands',
+      cutoffDirection: draft.cutoffDirection,
+      state: 'Draft',
+      isMain: false,
+      hiddenFromAthletes: draft.hiddenFromAthletes ?? false,
+      effectiveFrom: draft.effectiveFrom,
+      draftStep: step ?? 1,
+      rows: draft.rows ?? [],
+      createdById: state.activeUserId,
+      createdByName: actor?.name ?? 'Staff',
+      createdAt: now,
+      updatedAt: now,
+      audit: [makeAudit(state, 'Benchmark', 'None', 'Draft created')],
+    };
+
+    set((s) => ({
+      libraryBenchmarks: [created, ...s.libraryBenchmarks],
+      librarySaveStatus: { state: 'saved', timeLabel: now.slice(11, 16) },
+    }));
+    return { ok: true, benchmarkId: newId };
+  },
+
+  submitBenchmarkForReview: (benchmarkId) => {
+    const state = get();
+    const target = state.libraryBenchmarks.find((b) => b.id === benchmarkId);
+    if (!target) return { ok: false, error: 'Benchmark not found.' };
+    const { date: today } = parseClock(state.demoClock);
+    const { errors } = validateBenchmarkDraft(
+      target,
+      state.libraryBenchmarks,
+      today,
+      benchmarkId
+    );
+    if (errors.length > 0) {
+      return { ok: false, error: errors[0].message };
+    }
+    set((s) => ({
+      libraryBenchmarks: s.libraryBenchmarks.map((b) =>
+        b.id === benchmarkId
+          ? {
+              ...b,
+              state: 'In review',
+              draftStep: undefined,
+              updatedAt: state.demoClock,
+              audit: [...b.audit, makeAudit(state, 'State', b.state, 'In review')],
+            }
+          : b
+      ),
+    }));
+    return { ok: true };
+  },
+
+  approveBenchmark: (benchmarkId, makeMain) => {
+    const state = get();
+    if (!canApproveBenchmarks(state.activeRole)) {
+      return { ok: false, error: 'Only an Admin can approve benchmarks.' };
+    }
+    const target = state.libraryBenchmarks.find((b) => b.id === benchmarkId);
+    if (!target) return { ok: false, error: 'Benchmark not found.' };
+    const { date: today } = parseClock(state.demoClock);
+    const { errors } = validateBenchmarkDraft(
+      target,
+      state.libraryBenchmarks,
+      today,
+      benchmarkId
+    );
+    if (errors.length > 0) {
+      return { ok: false, error: errors[0].message };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    set((s) => ({
+      libraryBenchmarks: s.libraryBenchmarks.map((b) => {
+        if (b.id === benchmarkId) {
+          return {
+            ...b,
+            state: 'Approved',
+            isMain: makeMain,
+            approvedById: state.activeUserId,
+            approvedByName: actor?.name ?? 'Admin',
+            approvedAt: state.demoClock,
+            updatedAt: state.demoClock,
+            audit: [
+              ...b.audit,
+              makeAudit(
+                state,
+                'Approval',
+                b.state,
+                makeMain ? 'Approved (Main)' : 'Approved (Reference)'
+              ),
+            ],
+          };
+        }
+        if (
+          makeMain &&
+          b.testId === target.testId &&
+          b.measureKey === target.measureKey &&
+          (b.criterionId ?? '') === (target.criterionId ?? '') &&
+          b.isMain
+        ) {
+          return { ...b, isMain: false };
+        }
+        return b;
+      }),
+    }));
+    return { ok: true };
+  },
+
+  rejectBenchmark: (benchmarkId, reason) => {
+    const state = get();
+    if (!canApproveBenchmarks(state.activeRole)) {
+      return { ok: false, error: 'Only an Admin can reject benchmarks.' };
+    }
+    if (!reason || reason.trim().length < 5) {
+      return { ok: false, error: 'Enter a reason of at least 5 characters.' };
+    }
+    set((s) => ({
+      libraryBenchmarks: s.libraryBenchmarks.map((b) =>
+        b.id === benchmarkId
+          ? {
+              ...b,
+              state: 'Draft',
+              isMain: false,
+              draftStep: 3,
+              updatedAt: state.demoClock,
+              audit: [
+                ...b.audit,
+                makeAudit(state, 'Review', b.state, 'Returned to Draft', reason.trim()),
+              ],
+            }
+          : b
+      ),
+    }));
+    return { ok: true };
+  },
+
+  setBenchmarkMain: (benchmarkId) => {
+    const state = get();
+    if (!canApproveBenchmarks(state.activeRole)) {
+      return { ok: false, error: 'Admin only.' };
+    }
+    const target = state.libraryBenchmarks.find((b) => b.id === benchmarkId);
+    if (!target || target.state !== 'Approved') {
+      return { ok: false, error: 'Only Approved benchmarks can be set as Main.' };
+    }
+    set((s) => ({
+      libraryBenchmarks: s.libraryBenchmarks.map((b) => {
+        if (b.id === benchmarkId) {
+          return {
+            ...b,
+            isMain: true,
+            updatedAt: state.demoClock,
+            audit: [...b.audit, makeAudit(state, 'Main benchmark', 'Reference', 'Main')],
+          };
+        }
+        if (
+          b.testId === target.testId &&
+          b.measureKey === target.measureKey &&
+          (b.criterionId ?? '') === (target.criterionId ?? '') &&
+          b.isMain
+        ) {
+          return { ...b, isMain: false };
+        }
+        return b;
+      }),
+    }));
+    return { ok: true };
+  },
+
+  toggleBenchmarkAthleteVisibility: (benchmarkId, hiddenFromAthletes) => {
+    const state = get();
+    if (!canApproveBenchmarks(state.activeRole)) {
+      return { ok: false, error: 'Admin only.' };
+    }
+    set((s) => ({
+      libraryBenchmarks: s.libraryBenchmarks.map((b) =>
+        b.id === benchmarkId
+          ? {
+              ...b,
+              hiddenFromAthletes,
+              updatedAt: state.demoClock,
+              audit: [
+                ...b.audit,
+                makeAudit(
+                  state,
+                  'Athlete visibility',
+                  b.hiddenFromAthletes ? 'Hidden' : 'Visible',
+                  hiddenFromAthletes ? 'Hidden' : 'Visible'
+                ),
+              ],
+            }
+          : b
+      ),
+    }));
+    return { ok: true };
+  },
+
+  setTestUnusualLimit: (testId, minLimit, maxLimit) => {
+    const state = get();
+    if (!canManageLibrarySettings(state.activeRole)) {
+      return { ok: false, error: 'Admin only.' };
+    }
+    if (
+      minLimit !== undefined &&
+      maxLimit !== undefined &&
+      minLimit >= maxLimit
+    ) {
+      return { ok: false, error: 'Minimum limit must be less than maximum limit.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    set((s) => {
+      const nextLimits = { ...s.librarySettings.unusualLimits };
+      if (minLimit === undefined && maxLimit === undefined) {
+        delete nextLimits[testId];
+      } else {
+        nextLimits[testId] = {
+          testId,
+          minLimit,
+          maxLimit,
+          updatedByName: actor?.name ?? 'Admin',
+          updatedAt: state.demoClock,
+        };
+      }
+      return {
+        librarySettings: {
+          ...s.librarySettings,
+          unusualLimits: nextLimits,
+        },
+      };
+    });
+    return { ok: true };
+  },
+
+  setTestTypicalError: (testId, value, unit, source) => {
+    const state = get();
+    if (!canManageLibrarySettings(state.activeRole)) {
+      return { ok: false, error: 'Admin only.' };
+    }
+    if (!Number.isFinite(value) || value < 0) {
+      return { ok: false, error: 'Enter a valid non-negative typical error.' };
+    }
+    if (!source.trim()) {
+      return { ok: false, error: 'Source is required for typical error.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    set((s) => ({
+      librarySettings: {
+        ...s.librarySettings,
+        typicalErrors: {
+          ...s.librarySettings.typicalErrors,
+          [testId]: {
+            testId,
+            value,
+            unit: unit.trim(),
+            source: source.trim(),
+            updatedByName: actor?.name ?? 'Admin',
+            updatedAt: state.demoClock,
+          },
+        },
+      },
+    }));
+    return { ok: true };
+  },
+
+  saveLibraryAgeGroups: (groups) => {
+    const state = get();
+    if (!canManageLibrarySettings(state.activeRole)) {
+      return { ok: false, error: 'Admin only.' };
+    }
+    const errs = validateAgeGroups(groups);
+    if (errs.length > 0) {
+      return { ok: false, error: errs[0].message };
+    }
+    set((s) => ({
+      librarySettings: {
+        ...s.librarySettings,
+        ageGroups: [...groups].sort((a, b) => a.ageMin - b.ageMin),
+      },
+    }));
+    return { ok: true };
+  },
+
+  toggleAdminChecklistItem: (itemId) =>
+    set((s) => {
+      const exists = s.librarySettings.checklistDoneIds.includes(itemId);
+      return {
+        librarySettings: {
+          ...s.librarySettings,
+          checklistDoneIds: exists
+            ? s.librarySettings.checklistDoneIds.filter((id) => id !== itemId)
+            : [...s.librarySettings.checklistDoneIds, itemId],
+        },
+      };
+    }),
 }));

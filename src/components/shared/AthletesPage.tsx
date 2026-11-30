@@ -1,6 +1,7 @@
 import { CheckCircle2, Search, ShieldAlert } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { canClearOtherUnfit, getReportPermissions } from '../../lib/caseRules';
+import { canViewFullDob } from '../../lib/libraryRules';
 import {
   computeAthleteLoadMetrics,
   computeAthleteMonitoring,
@@ -36,6 +37,7 @@ export function AthletesPage() {
     rosters,
     sessions,
     cases,
+    users,
     hooperEntries,
     demoClock,
     activeRole,
@@ -43,6 +45,9 @@ export function AthletesPage() {
     openAthleteProfile,
     clearOtherUnfit,
   } = useAmsStore();
+
+  const activeUser = users.find((u) => u.id === activeUserId);
+  const showDob = canViewFullDob(activeRole, activeUser?.athleteId);
 
   const [search, setSearch] = useState('');
   const [sportFilter, setSportFilter] = useState<string>('ALL');
@@ -65,7 +70,13 @@ export function AthletesPage() {
         if (statusFilter === 'Active' && athStatus === 'Deactivated') return false;
         if (statusFilter === 'Deactivated' && athStatus !== 'Deactivated') return false;
         if (q && !a.name.toLowerCase().includes(q)) return false;
-        if (sportFilter !== 'ALL' && a.sport !== sportFilter) return false;
+        if (
+          sportFilter !== 'ALL' &&
+          a.sport !== sportFilter &&
+          !a.sportDetails.some((sd) => sd.sport === sportFilter)
+        ) {
+          return false;
+        }
         if (genderFilter !== 'ALL' && a.gender !== genderFilter) return false;
         if (rosterFilter !== 'ALL') {
           const matchingRoster = rosters.find((r) => r.id === rosterFilter);
@@ -301,14 +312,20 @@ export function AthletesPage() {
                                 </span>
                               )}
                             </div>
-                            <div className="text-[11px] font-normal text-slate-400">
+                            <div className="text-[11px] font-normal text-slate-400 font-mono tabular-nums">
                               {athlete.age}y{athlete.isMinor ? ' · Minor' : ''}
+                              {showDob ? ` · DOB ${athlete.dateOfBirth}` : ''}
                             </div>
                           </div>
                         </button>
                       </td>
                       <td className="px-3 py-3 text-slate-700 dark:text-slate-300">
-                        {athlete.sport}
+                        <div>{athlete.mainSport || athlete.sport}</div>
+                        {athlete.sportDetails.length > 1 && (
+                          <div className="text-[10px] text-indigo-600 dark:text-indigo-400">
+                            +{athlete.sportDetails.length - 1} other sport
+                          </div>
+                        )}
                       </td>
                       <td className="px-3 py-3 text-slate-600 dark:text-slate-400">
                         {athlete.gender}

@@ -1,7 +1,9 @@
 import { addDays, createSeededRng, formatDurationMins } from '../lib/utils';
+import { createLibrarySeedData, type LibrarySeedData } from './librarySeed';
 import type {
   AppNotification,
   Athlete,
+  AthleteSportDetail,
   CentreSettings,
   CoachAcknowledgement,
   HooperEntry,
@@ -94,7 +96,7 @@ export function buildTemplateStages(completedUpToStage: number): ReturnPlanStage
   }));
 }
 
-export interface SeedState {
+export interface SeedState extends LibrarySeedData {
   users: UserPerson[];
   rosters: Roster[];
   venues: Venue[];
@@ -221,6 +223,27 @@ export function createSeedData(): SeedState {
       title: 'Rehab Physiotherapist',
       isPersona: true,
     },
+    {
+      id: 'user-analyst',
+      name: 'Siddharth Kulkarni',
+      roles: ['Performance Analyst'],
+      title: 'Lead Performance Analyst',
+      isPersona: true,
+    },
+    {
+      id: 'user-bio',
+      name: 'Dr. Rohan Deshmukh',
+      roles: ['Biomechanist'],
+      title: 'Senior Sports Biomechanist',
+      isPersona: true,
+    },
+    {
+      id: 'user-nutri',
+      name: 'Nandini Iyer',
+      roles: ['Nutritionist'],
+      title: 'Performance Nutritionist',
+      isPersona: true,
+    },
   ];
 
   const venues: Venue[] = [
@@ -250,8 +273,13 @@ export function createSeedData(): SeedState {
     },
   ];
 
-  // 22 athletes across 3 rosters (2 minors: Aarav Singh 17, Rohan Nair 16)
-  const athletes: Athlete[] = [
+  // Athletes across rosters (including 10+ Female Badminton in Senior 21-35, 2-sport athlete, and small Weightlifting roster)
+  type RawAthlete = Omit<Athlete, 'dateOfBirth' | 'mainSport' | 'sportDetails'> & {
+    dateOfBirth?: string;
+    mainSport?: Athlete['mainSport'];
+    sportDetails?: AthleteSportDetail[];
+  };
+  const rawAthletes: RawAthlete[] = [
     // Football Squad A (8, Male)
     {
       id: 'ath-aarav',
@@ -546,7 +574,166 @@ export function createSeedData(): SeedState {
       permittedActivities: [],
       status: 'Deactivated',
     },
+
+    // Additional Badminton Squad Female athletes (so 10 Female athletes are in Senior 21-35 age group on one roster)
+    {
+      id: 'ath-kavita',
+      name: 'Kavita Krishnan',
+      age: 21,
+      gender: 'Female',
+      isMinor: false,
+      sport: 'Badminton',
+      rosterId: 'roster-badminton',
+      primaryMedicId: 'user-meera',
+      availability: 'Fit',
+      permittedActivities: [],
+    },
+    {
+      id: 'ath-pooja',
+      name: 'PoojaDesai',
+      age: 22,
+      gender: 'Female',
+      isMinor: false,
+      sport: 'Badminton',
+      rosterId: 'roster-badminton',
+      primaryMedicId: 'user-siddharth',
+      availability: 'Fit',
+      permittedActivities: [],
+    },
+    {
+      id: 'ath-sneha',
+      name: 'Sneha Nambiar',
+      age: 23,
+      gender: 'Female',
+      isMinor: false,
+      sport: 'Badminton',
+      rosterId: 'roster-badminton',
+      primaryMedicId: 'user-meera',
+      availability: 'Fit',
+      permittedActivities: [],
+    },
+    {
+      id: 'ath-tanvi',
+      name: 'Tanvi Joshi',
+      age: 24,
+      gender: 'Female',
+      isMinor: false,
+      sport: 'Badminton',
+      rosterId: 'roster-badminton',
+      primaryMedicId: 'user-siddharth',
+      availability: 'Fit',
+      permittedActivities: [],
+    },
+    {
+      id: 'ath-naina',
+      name: 'Naina Chawla',
+      age: 22,
+      gender: 'Female',
+      isMinor: false,
+      sport: 'Badminton',
+      rosterId: 'roster-badminton',
+      primaryMedicId: 'user-meera',
+      availability: 'Fit',
+      permittedActivities: [],
+    },
+
+    // Small Roster: Weightlifting Squad (3 Male athletes with weight classes)
+    {
+      id: 'ath-wl-1',
+      name: 'Harish Rawat',
+      age: 22,
+      gender: 'Male',
+      isMinor: false,
+      sport: 'Weightlifting',
+      rosterId: 'roster-weightlifting',
+      primaryMedicId: 'user-meera',
+      availability: 'Fit',
+      permittedActivities: [],
+      sportDetails: [{ sport: 'Weightlifting', weightClass: '67 kg', level: 'National' }],
+    },
+    {
+      id: 'ath-wl-2',
+      name: 'Suresh Yadav',
+      age: 24,
+      gender: 'Male',
+      isMinor: false,
+      sport: 'Weightlifting',
+      rosterId: 'roster-weightlifting',
+      primaryMedicId: 'user-siddharth',
+      availability: 'Fit',
+      permittedActivities: [],
+      sportDetails: [{ sport: 'Weightlifting', weightClass: '73 kg', level: 'National' }],
+    },
+    {
+      id: 'ath-wl-3',
+      name: 'Manpreet Gill',
+      age: 20,
+      gender: 'Male',
+      isMinor: false,
+      sport: 'Weightlifting',
+      rosterId: 'roster-weightlifting',
+      primaryMedicId: 'user-meera',
+      availability: 'Fit',
+      permittedActivities: [],
+      sportDetails: [{ sport: 'Weightlifting', weightClass: '81 kg', level: 'Senior' }],
+    },
   ];
+
+  const FOOTBALL_POSITIONS = ['Forward', 'Midfielder', 'Defender', 'Goalkeeper'];
+  const ATHLETICS_EVENTS = ['100m', '200m', '400m'];
+  const athletes: Athlete[] = rawAthletes.map((raw, idx) => {
+    const cleanName = raw.id === 'ath-pooja' ? 'Pooja Desai' : raw.name;
+    const birthYear = 2026 - raw.age;
+    const month = ((idx * 3 + 2) % 10) + 1;
+    const day = ((idx * 7 + 5) % 26) + 1;
+    const dob =
+      raw.dateOfBirth ??
+      `${birthYear}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    const mainSport = raw.mainSport ?? raw.sport;
+
+    let sportDetails: AthleteSportDetail[];
+    if (raw.sportDetails) {
+      sportDetails = raw.sportDetails;
+    } else if (raw.id === 'ath-shreya') {
+      // Two-sport athlete
+      sportDetails = [
+        { sport: 'Badminton', level: 'Senior National' },
+        { sport: 'Athletics', level: 'State 400m' },
+      ];
+    } else if (raw.sport === 'Football') {
+      sportDetails = [
+        {
+          sport: 'Football',
+          position: FOOTBALL_POSITIONS[idx % FOOTBALL_POSITIONS.length],
+          level: raw.isMinor ? 'Academy U18' : 'Senior Academy',
+        },
+      ];
+    } else if (raw.sport === 'Badminton') {
+      sportDetails = [
+        {
+          sport: 'Badminton',
+          position: idx % 2 === 0 ? 'Singles' : 'Doubles',
+          level: 'National Camp',
+        },
+      ];
+    } else {
+      sportDetails = [
+        {
+          sport: raw.sport,
+          position: ATHLETICS_EVENTS[idx % ATHLETICS_EVENTS.length],
+          level: 'Senior Squad',
+        },
+      ];
+    }
+
+    return {
+      ...raw,
+      name: cleanName,
+      dateOfBirth: dob,
+      mainSport,
+      sportDetails,
+    };
+  });
 
   const rosters: Roster[] = [
     {
@@ -580,6 +767,17 @@ export function createSeedData(): SeedState {
       teamManagerIds: ['user-deepak'],
       athleteIds: athletes
         .filter((a) => a.rosterId === 'roster-athletics' && a.status !== 'Deactivated')
+        .map((a) => a.id),
+    },
+    {
+      id: 'roster-weightlifting',
+      name: 'Weightlifting Squad',
+      sport: 'Weightlifting',
+      gender: 'Male',
+      coachIds: ['user-vikram-sc'],
+      teamManagerIds: ['user-deepak'],
+      athleteIds: athletes
+        .filter((a) => a.rosterId === 'roster-weightlifting' && a.status !== 'Deactivated')
         .map((a) => a.id),
     },
   ];
@@ -3345,6 +3543,8 @@ export function createSeedData(): SeedState {
     loadPlanUpperPct: 120,
   };
 
+  const librarySeed = createLibrarySeedData();
+
   return {
     users,
     rosters,
@@ -3358,5 +3558,6 @@ export function createSeedData(): SeedState {
     notifications,
     settings,
     performanceResults,
+    ...librarySeed,
   };
 }

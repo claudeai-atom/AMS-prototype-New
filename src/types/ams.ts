@@ -6,7 +6,10 @@ export type Role =
   | 'Medic'
   | 'Physiotherapist'
   | 'Psychologist'
-  | 'Team Manager';
+  | 'Team Manager'
+  | 'Performance Analyst'
+  | 'Biomechanist'
+  | 'Nutritionist';
 
 export type SessionLifecycle = 'Upcoming' | 'Ongoing' | 'Completed' | 'Cancelled';
 
@@ -138,13 +141,23 @@ export interface OtherAvailabilityRecord {
   sourceSessionId?: string;
 }
 
+export interface AthleteSportDetail {
+  sport: RosterSport;
+  position?: string;
+  weightClass?: string;
+  level?: string;
+}
+
 export interface Athlete {
   id: string;
   name: string;
   age: number;
+  dateOfBirth: string; // YYYY-MM-DD (full DOB shown only to Admin & own Athlete)
   gender: Gender;
   isMinor: boolean;
   sport: RosterSport;
+  mainSport: RosterSport;
+  sportDetails: AthleteSportDetail[];
   rosterId: string;
   primaryMedicId: string;
   availability: AvailabilityStatus;
@@ -774,4 +787,236 @@ export interface CentreSettings {
   loadPlanUpperPct: number;
   loadPlanRangeUpdatedBy?: string;
   loadPlanRangeUpdatedAt?: string;
+}
+
+// =========================
+// Sports Science Library (Stage 1)
+// =========================
+
+export const LIBRARY_TEST_TYPES = [
+  'Time',
+  'Distance or height',
+  'Count',
+  'Load',
+  'Score',
+  'Rating',
+  'Body measure',
+] as const;
+
+export type LibraryTestType = (typeof LIBRARY_TEST_TYPES)[number];
+
+export const LIBRARY_TEST_DOMAINS = [
+  'Strength & Power',
+  'Speed & Agility',
+  'Endurance',
+  'Flexibility & Mobility',
+  'Body composition',
+  'Psychology & Cognition',
+  'Sport-specific skill',
+  'Nutrition & Hydration',
+] as const;
+
+export type LibraryTestDomain = (typeof LIBRARY_TEST_DOMAINS)[number];
+
+export type LibraryTestDirection = 'Higher is better' | 'Lower is better' | 'No direction';
+export type LibraryCountingRule = 'Best' | 'Last' | 'Average';
+export type LibraryTestOrigin = 'Built-in' | 'Template' | 'Custom';
+export type LibraryTestState = 'Draft' | 'Validated' | 'Ready' | 'Disabled';
+export type LibraryBodyMeasureMethod =
+  | 'DEXA'
+  | 'Skinfolds'
+  | 'BIA'
+  | 'Stadiometer / Scale'
+  | 'Tape measure';
+
+export interface LibraryRatingCriterion {
+  id: string;
+  name: string;
+  lowestDesc: string;
+  middleDesc: string;
+  highestDesc: string;
+}
+
+export interface LibraryRatingConfig {
+  levels: number; // whole number 3..10
+  criteria: LibraryRatingCriterion[]; // 1..20
+}
+
+export interface LibraryExtraMeasure {
+  id: string;
+  name: string;
+  unit: string;
+  direction: LibraryTestDirection;
+  validMin?: number;
+  validMax?: number;
+  decimals: number;
+}
+
+export interface LibraryTest {
+  id: string;
+  name: string;
+  origin: LibraryTestOrigin;
+  isTemplate: boolean;
+  copiedFromId?: string;
+  copiedFromName?: string;
+  type: LibraryTestType;
+  quality: string; // physical / performance quality (e.g. Lower-body power, Sprint speed)
+  domain: LibraryTestDomain;
+  sports: RosterSport[]; // empty => all sports / general
+  unit: string;
+  direction: LibraryTestDirection;
+  validMin?: number;
+  validMax?: number;
+  decimals: 0 | 1 | 2 | 3;
+  attempts: number; // 1..20
+  countingRule: LibraryCountingRule;
+  instructions: string; // e.g. 'Content not yet written' for built-ins
+  bodyMeasureMethod?: LibraryBodyMeasureMethod;
+  ratingConfig?: LibraryRatingConfig;
+  mainMeasureName?: string;
+  extraMeasures: LibraryExtraMeasure[];
+  sides: 'None' | 'Left & Right';
+  calculationType: 'None' | 'Sum' | 'Waist-to-hip ratio' | 'Fat mass & FFM';
+  protocol?: string;
+  safety?: string;
+  equipment?: string;
+  conditions?: string;
+  ageMin?: number;
+  ageMax?: number;
+  state: LibraryTestState;
+  enabled: boolean; // used for built-in toggle in Settings
+  draftStep?: 1 | 2 | 3 | 4 | 5;
+  collaboratorIds: string[];
+  validatorId?: string;
+  validatedById?: string;
+  validatedByName?: string;
+  validatedAt?: string;
+  selfValidated?: boolean;
+  hasResults?: boolean;
+  version: number;
+  previousVersionId?: string;
+  comparableToPrev?: boolean;
+  createdById: string;
+  createdByName: string;
+  createdAt: string;
+  updatedAt: string;
+  audit: AuditEntry[];
+}
+
+export interface LibraryBatteryTestItem {
+  testId: string;
+  station?: string;
+  eitherOfGroup?: string; // e.g. 'Endurance choice'
+}
+
+export interface LibraryBatteryVariant {
+  id: string;
+  label: string;
+  gender: 'Male' | 'Female' | 'Any';
+  ageMin: number;
+  ageMax: number;
+  testIds: string[];
+}
+
+export interface LibraryBattery {
+  id: string;
+  name: string;
+  origin: 'Built-in' | 'Custom';
+  description?: string;
+  sports: RosterSport[];
+  ageMin?: number;
+  ageMax?: number;
+  state: 'Draft' | 'Ready';
+  draftStep?: 1 | 2 | 3 | 4;
+  tests: LibraryBatteryTestItem[];
+  variants: LibraryBatteryVariant[];
+  overallRanking: {
+    enabled: boolean;
+    weights: Record<string, number>; // testId -> % weight summing to 100
+  };
+  createdById: string;
+  createdByName: string;
+  createdAt: string;
+  updatedAt: string;
+  audit: AuditEntry[];
+}
+
+export type BenchmarkForm = 'Cut-off' | 'Bands' | 'Target range';
+export type BenchmarkState = 'Draft' | 'In review' | 'Approved';
+
+export interface BenchmarkBand {
+  label: string;
+  min?: number;
+  max?: number;
+}
+
+export interface BenchmarkRow {
+  id: string;
+  sport: RosterSport | 'All sports';
+  event?: string;
+  gender: 'Male' | 'Female' | 'Any';
+  ageMin: number;
+  ageMax: number;
+  weightClass?: string;
+  level?: string;
+  cutoffValue?: number;
+  targetMin?: number;
+  targetMax?: number;
+  bands?: BenchmarkBand[];
+}
+
+export interface LibraryBenchmark {
+  id: string;
+  name: string;
+  testId: string;
+  measureKey: string; // 'main' or extraMeasure.id
+  criterionId?: string; // for Rating tests (per criterion or 'overall-avg')
+  source: string;
+  form: BenchmarkForm;
+  cutoffDirection?: 'At least' | 'At most';
+  state: BenchmarkState;
+  isMain: boolean;
+  hiddenFromAthletes: boolean;
+  effectiveFrom?: string; // YYYY-MM-DD
+  draftStep?: 1 | 2 | 3 | 4;
+  rows: BenchmarkRow[];
+  createdById: string;
+  createdByName: string;
+  createdAt: string;
+  approvedById?: string;
+  approvedByName?: string;
+  approvedAt?: string;
+  updatedAt: string;
+  audit: AuditEntry[];
+}
+
+export interface LibraryAgeGroup {
+  id: string;
+  name: string;
+  ageMin: number;
+  ageMax: number;
+}
+
+export interface LibraryUnusualLimit {
+  testId: string;
+  minLimit?: number;
+  maxLimit?: number;
+  updatedByName: string;
+  updatedAt: string;
+}
+
+export interface LibraryTypicalError {
+  testId: string;
+  value: number;
+  unit: string;
+  source: string;
+  updatedByName: string;
+  updatedAt: string;
+}
+
+export interface LibrarySettings {
+  ageGroups: LibraryAgeGroup[];
+  unusualLimits: Record<string, LibraryUnusualLimit>;
+  typicalErrors: Record<string, LibraryTypicalError>;
+  checklistDoneIds: string[];
 }

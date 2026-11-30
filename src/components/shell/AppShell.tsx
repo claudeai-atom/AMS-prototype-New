@@ -1,8 +1,10 @@
 import {
   Activity,
   Bell,
+  BookOpen,
   Building2,
   Calendar,
+  ChevronDown,
   ChevronRight,
   Clock,
   FileHeart,
@@ -25,6 +27,7 @@ import {
   Users,
 } from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
+import { canManageLibrarySettings, canViewLibrary } from '../../lib/libraryRules';
 import { showActionToast } from '../../lib/toast';
 import { cn, parseClock } from '../../lib/utils';
 import { useAmsStore, type NavSection } from '../../store/useAmsStore';
@@ -106,6 +109,21 @@ const NAV_BY_ROLE: Record<Role, NavItem[]> = {
     { id: 'rosters', label: 'Rosters', shortLabel: 'Rosters', icon: Users },
     { id: 'venues', label: 'Venues', shortLabel: 'Venues', icon: Building2 },
   ],
+  'Performance Analyst': [
+    { id: 'calendar', label: 'Calendar', shortLabel: 'Calendar', icon: Calendar },
+    { id: 'athletes', label: 'Athletes', shortLabel: 'Athletes', icon: UserRound },
+    { id: 'programmes', label: 'Programmes', shortLabel: 'Programmes', icon: FolderKanban },
+  ],
+  Biomechanist: [
+    { id: 'calendar', label: 'Calendar', shortLabel: 'Calendar', icon: Calendar },
+    { id: 'athletes', label: 'Athletes', shortLabel: 'Athletes', icon: UserRound },
+    { id: 'programmes', label: 'Programmes', shortLabel: 'Programmes', icon: FolderKanban },
+  ],
+  Nutritionist: [
+    { id: 'calendar', label: 'Calendar', shortLabel: 'Calendar', icon: Calendar },
+    { id: 'athletes', label: 'Athletes', shortLabel: 'Athletes', icon: UserRound },
+    { id: 'programmes', label: 'Programmes', shortLabel: 'Programmes', icon: FolderKanban },
+  ],
 };
 
 const NAV_TITLES: Record<NavSection, string> = {
@@ -125,11 +143,17 @@ const NAV_TITLES: Record<NavSection, string> = {
   cases: 'Medical Cases',
   'session-detail': 'Session Detail',
   'athlete-profile': 'Athlete Profile',
+  'library-overview': 'Sports Science Library',
+  'library-tests': 'Tests',
+  'library-batteries': 'Test Batteries',
+  'library-benchmarks': 'Benchmarks',
+  'library-settings': 'Library Settings',
   'access-denied': 'Access Denied',
 };
 
 export function AppShell({ children }: { children: ReactNode }) {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [libraryOpen, setLibraryOpen] = useState(true);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
@@ -143,6 +167,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     notifications,
     simulatedViewState,
     setNav,
+    openLibrarySection,
     switchPersona,
     switchRole,
     setDemoClock,
@@ -156,6 +181,24 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const activeUser = users.find((u) => u.id === activeUserId)!;
   const navItems = NAV_BY_ROLE[activeRole];
+  const showLibrary = canViewLibrary(activeRole);
+  const showLibrarySettings = canManageLibrarySettings(activeRole);
+  const isLibraryActive = activeNav.startsWith('library-');
+  const librarySubItems: Array<{
+    id:
+      | 'library-overview'
+      | 'library-tests'
+      | 'library-batteries'
+      | 'library-benchmarks'
+      | 'library-settings';
+    label: string;
+  }> = [
+    { id: 'library-overview', label: 'Overview' },
+    { id: 'library-tests', label: 'Tests' },
+    { id: 'library-batteries', label: 'Test Batteries' },
+    { id: 'library-benchmarks', label: 'Benchmarks' },
+    ...(showLibrarySettings ? [{ id: 'library-settings' as const, label: 'Settings' }] : []),
+  ];
   const { date: clockDate, time: clockTime } = parseClock(demoClock);
 
   const visibleNotifications = notifications.filter((n) => {
@@ -258,6 +301,64 @@ export function AppShell({ children }: { children: ReactNode }) {
               </button>
             );
           })}
+
+          {showLibrary && (
+            <div className="pt-2 mt-2 border-t border-slate-100 dark:border-slate-800 space-y-1">
+              <button
+                type="button"
+                onClick={() => {
+                  if (sidebarCollapsed) {
+                    openLibrarySection('library-overview');
+                  } else {
+                    setLibraryOpen((o) => !o);
+                  }
+                }}
+                className={cn(
+                  'flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-sm font-medium transition-colors cursor-pointer',
+                  isLibraryActive
+                    ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100'
+                )}
+                title={sidebarCollapsed ? 'Sports Science Library' : undefined}
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <BookOpen className="h-4 w-4 shrink-0" />
+                  {!sidebarCollapsed && (
+                    <span className="truncate">Sports Science Library</span>
+                  )}
+                </span>
+                {!sidebarCollapsed &&
+                  (libraryOpen ? (
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                  ))}
+              </button>
+
+              {!sidebarCollapsed && libraryOpen && (
+                <div className="ml-4 pl-3 border-l border-slate-200 dark:border-slate-800 space-y-0.5">
+                  {librarySubItems.map((sub) => {
+                    const active = activeNav === sub.id;
+                    return (
+                      <button
+                        key={sub.id}
+                        type="button"
+                        onClick={() => openLibrarySection(sub.id)}
+                        className={cn(
+                          'flex w-full items-center rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer',
+                          active
+                            ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                            : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100'
+                        )}
+                      >
+                        <span className="truncate">{sub.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
         </nav>
 
         {!sidebarCollapsed && (
@@ -594,13 +695,29 @@ export function AppShell({ children }: { children: ReactNode }) {
         className="fixed bottom-0 left-0 right-0 z-40 flex md:hidden items-center justify-around border-t border-slate-200 bg-white/95 backdrop-blur-md h-14 px-1 dark:border-slate-800 dark:bg-slate-900/95"
         aria-label="Mobile navigation"
       >
-        {navItems.slice(0, 5).map((item) => {
+        {(showLibrary
+          ? [
+              ...navItems.slice(0, 4),
+              {
+                id: 'library-overview' as NavSection,
+                label: 'Sports Science Library',
+                shortLabel: 'Library',
+                icon: BookOpen,
+              },
+            ]
+          : navItems.slice(0, 5)
+        ).map((item) => {
           const Icon = item.icon;
-          const active = activeNav === item.id;
+          const active =
+            item.id === 'library-overview' ? isLibraryActive : activeNav === item.id;
           return (
             <button
               key={item.id}
-              onClick={() => setNav(item.id)}
+              onClick={() =>
+                item.id === 'library-overview'
+                  ? openLibrarySection('library-overview')
+                  : setNav(item.id)
+              }
               className={cn(
                 'flex flex-1 flex-col items-center justify-center min-h-[44px] py-1 text-[10px] font-medium cursor-pointer',
                 active

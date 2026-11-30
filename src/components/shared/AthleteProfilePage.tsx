@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   ArrowLeft,
+  BookOpen,
   CheckCircle2,
   Info,
   Lock,
@@ -30,6 +31,7 @@ import {
   isCaseReviewOverdue,
   isInCaseCareTeam,
 } from '../../lib/caseRules';
+import { canViewFullDob, canViewLibrary } from '../../lib/libraryRules';
 import {
   computeAthleteLoadMetrics,
   computeAthleteMonitoring,
@@ -81,6 +83,7 @@ export function AthleteProfilePage() {
     activeRole,
     activeUserId,
     setNav,
+    openLibrarySection,
     openCase,
     openSession,
     openProgramme,
@@ -274,14 +277,22 @@ export function AthleteProfilePage() {
               )}
             </div>
             <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-slate-500">
-              <span>{athlete.sport}</span>
+              <span>{athlete.mainSport || athlete.sport}</span>
+              {athlete.sportDetails.length > 1 && (
+                <span className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-300">
+                  {athlete.sportDetails.length} sports
+                </span>
+              )}
               <span>·</span>
               <span>{athlete.gender}</span>
               <span>·</span>
               <span>{rosterLabel}</span>
               <span>·</span>
-              <span>
+              <span className="font-mono tabular-nums">
                 {athlete.age} years{athlete.isMinor ? ' (Minor)' : ''}
+                {canViewFullDob(activeRole, activeUser?.athleteId, athlete.id)
+                  ? ` · DOB: ${athlete.dateOfBirth}`
+                  : ''}
               </span>
               <span>·</span>
               <AthleteStatusLine athlete={athlete} cases={cases} today={today} />
@@ -452,6 +463,56 @@ export function AthleteProfilePage() {
               onOpenDetails={() => setActiveTab('load')}
             />
           )}
+
+          {/* Sport & Profile Details */}
+          <Card>
+            <CardHeader className="pb-2 flex flex-row items-center justify-between gap-2">
+              <CardTitle className="text-xs">
+                Sport Details · Main sport: {athlete.mainSport || athlete.sport}
+              </CardTitle>
+              {canViewLibrary(activeRole) && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-[11px]"
+                  onClick={() =>
+                    openLibrarySection('library-overview', {
+                      nav: 'athlete-profile',
+                      label: `Back to ${athlete.name}`,
+                    })
+                  }
+                >
+                  <BookOpen className="h-3.5 w-3.5" />
+                  <span>Sports Science Library</span>
+                </Button>
+              )}
+            </CardHeader>
+            <CardContent className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {athlete.sportDetails.map((sd, i) => (
+                <div
+                  key={`${sd.sport}-${i}`}
+                  className="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 dark:border-slate-800 dark:bg-slate-800/40"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">
+                      {sd.sport}
+                    </span>
+                    {sd.sport === (athlete.mainSport || athlete.sport) && (
+                      <span className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-300">
+                        Main
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-1 text-[11px] text-slate-600 dark:text-slate-300 space-y-0.5">
+                    <div>Position / Event: {sd.position ?? 'Not specified'}</div>
+                    {sd.weightClass && <div>Weight class: {sd.weightClass}</div>}
+                    <div>Level: {sd.level ?? 'Not specified'}</div>
+                  </div>
+                </div>
+              ))}
+            </CardContent>
+          </Card>
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <Card>

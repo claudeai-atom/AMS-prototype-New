@@ -524,8 +524,14 @@ export function TodayRail() {
     );
   }
 
-  // S&C Coach & Psychologist Today Rail (Today's sessions + Unmarked attendance)
-  if (activeRole === 'S&C Coach' || activeRole === 'Psychologist') {
+  // Specialist Staff Today Rail (Today's sessions + Unmarked attendance)
+  if (
+    activeRole === 'S&C Coach' ||
+    activeRole === 'Psychologist' ||
+    activeRole === 'Performance Analyst' ||
+    activeRole === 'Biomechanist' ||
+    activeRole === 'Nutritionist'
+  ) {
     const myAuthorizedToday = sessions
       .filter(
         (s) =>

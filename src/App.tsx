@@ -5,6 +5,11 @@ import { ReadinessBoard } from './components/coach/ReadinessBoard';
 import { SessionRpePage } from './components/coach/SessionRpePage';
 import { AdminDashboard } from './components/dashboards/AdminDashboard';
 import { CoachDashboard } from './components/dashboards/CoachDashboard';
+import { BatteriesLibraryPage } from './components/library/BatteriesLibraryPage';
+import { BenchmarksLibraryPage } from './components/library/BenchmarksLibraryPage';
+import { LibraryOverviewPage } from './components/library/LibraryOverviewPage';
+import { LibrarySettingsPage } from './components/library/LibrarySettingsPage';
+import { TestsLibraryPage } from './components/library/TestsLibraryPage';
 import { TeamManagerDashboard } from './components/manager/TeamManagerDashboard';
 import { ClinicalWorkspace } from './components/medical/ClinicalWorkspace';
 import { ProgrammesPage } from './components/programmes/ProgrammesPage';
@@ -18,6 +23,7 @@ import {
   DashboardSkeleton,
   SimulatedErrorState,
 } from './components/ui/state-wrappers';
+import { canManageLibrarySettings, canViewLibrary } from './lib/libraryRules';
 import { useAmsStore } from './store/useAmsStore';
 
 function ViewRouter() {
@@ -123,6 +129,22 @@ function ViewRouter() {
   if (activeNav === 'programmes') return <ProgrammesPage />;
   if (activeNav === 'rosters') return <RostersPage />;
   if (activeNav === 'venues') return <VenuesPage />;
+
+  if (activeNav.startsWith('library-')) {
+    if (!canViewLibrary(activeRole)) {
+      return <AccessDeniedView resourceName="Sports Science Library" requiredRoles="Staff" />;
+    }
+    if (activeNav === 'library-overview') return <LibraryOverviewPage />;
+    if (activeNav === 'library-tests') return <TestsLibraryPage />;
+    if (activeNav === 'library-batteries') return <BatteriesLibraryPage />;
+    if (activeNav === 'library-benchmarks') return <BenchmarksLibraryPage />;
+    if (activeNav === 'library-settings') {
+      if (!canManageLibrarySettings(activeRole)) {
+        return <AccessDeniedView resourceName="Library Settings" requiredRoles="Admin" />;
+      }
+      return <LibrarySettingsPage />;
+    }
+  }
 
   return <CalendarView />;
 }

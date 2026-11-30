@@ -19,6 +19,7 @@ import {
   YAxis,
 } from 'recharts';
 import { getCaseDisplayStage, isCaseOpen, isCaseReviewOverdue } from '../../lib/caseRules';
+import { canViewFullDob } from '../../lib/libraryRules';
 import { hooperIndex, computeAthleteLoadMetrics } from '../../lib/monitoring';
 import { getPublicSessions, isSessionPrivate } from '../../lib/privacy';
 import { showActionToast, showErrorToast } from '../../lib/toast';
@@ -521,6 +522,30 @@ export function AthleteExperience({
               </div>
             </CardHeader>
             <CardContent className="pt-4 space-y-4 text-xs">
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 dark:border-slate-800 dark:bg-slate-800/40">
+                <span>
+                  Main sport: <strong>{athlete.mainSport || athlete.sport}</strong>
+                </span>
+                <span>
+                  Age: <strong className="font-mono tabular-nums">{athlete.age}y</strong>
+                </span>
+                {canViewFullDob('Athlete', activeUser?.athleteId, athlete.id) && (
+                  <span>
+                    DOB: <strong className="font-mono tabular-nums">{athlete.dateOfBirth}</strong>
+                  </span>
+                )}
+                {athlete.sportDetails.length > 0 && (
+                  <span className="text-slate-600 dark:text-slate-300">
+                    Sports:{' '}
+                    {athlete.sportDetails
+                      .map((sd) =>
+                        [sd.sport, sd.position, sd.weightClass, sd.level].filter(Boolean).join(' · ')
+                      )
+                      .join(' | ')}
+                  </span>
+                )}
+              </div>
+
               <AthleteStatusLine athlete={athlete} cases={cases} today={today} />
 
               {openCase ? (
