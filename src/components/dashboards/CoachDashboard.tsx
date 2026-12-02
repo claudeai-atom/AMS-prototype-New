@@ -1,10 +1,13 @@
-import { Activity, Calendar, Gauge } from 'lucide-react';
-import { useMemo } from 'react';
+import { Activity, Apple, Calendar, Gauge } from 'lucide-react';
+import { useMemo, useState } from 'react';
 import { computeAthleteMonitoring, computeAttendanceMetrics } from '../../lib/monitoring';
+import { getActiveAssignmentsForAthlete } from '../../lib/nutritionRules';
 import { getPublicSessions, getSessionSupervisorIds } from '../../lib/privacy';
 import { deriveSessionLifecycle, formatDurationMins, parseClock } from '../../lib/utils';
 import { useAmsStore } from '../../store/useAmsStore';
 import type { AttendanceStatus } from '../../types/ams';
+import { CoachNutritionFollowupCard } from '../nutrition/CoachNutritionView';
+import { NutritionRequestModal } from '../nutrition/NutritionRequestModal';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../ui/card';
 import { AthleteStatusLine, ReadinessChip } from '../ui/status-badge';
@@ -21,11 +24,15 @@ export function CoachDashboard() {
     acknowledgements,
     programmes,
     cases,
+    nutritionAssignments,
     openSession,
     openAthleteProfile,
     openProgramme,
     setNav,
+    recordNutritionAccess,
   } = useAmsStore();
+
+  const [nutriReqOpen, setNutriReqOpen] = useState(false);
 
   const { date: today } = parseClock(demoClock);
   const myRosters = rosters.filter((r) => r.coachIds.includes(activeUserId));
@@ -151,7 +158,34 @@ export function CoachDashboard() {
           <Calendar className="h-3.5 w-3.5" />
           Calendar
         </Button>
+        {myAthletes.some(
+          (a) =>
+            getActiveAssignmentsForAthlete(a, nutritionAssignments, rosters, today)
+              .length === 0
+        ) && (
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              recordNutritionAccess('Opened nutrition support request dialog');
+              setNutriReqOpen(true);
+            }}
+          >
+            <Apple className="h-3.5 w-3.5" />
+            Request nutrition support
+          </Button>
+        )}
       </div>
+
+      <NutritionRequestModal
+        open={nutriReqOpen}
+        onClose={() => setNutriReqOpen(false)}
+        eligibleAthletes={myAthletes.filter(
+          (a) =>
+            getActiveAssignmentsForAthlete(a, nutritionAssignments, rosters, today)
+              .length === 0
+        )}
+      />
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Card>
@@ -258,6 +292,8 @@ export function CoachDashboard() {
           </CardContent>
         </Card>
       </div>
+
+      <CoachNutritionFollowupCard />
     </div>
   );
 }

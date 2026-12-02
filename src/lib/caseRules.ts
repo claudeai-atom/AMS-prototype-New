@@ -22,7 +22,7 @@ import type {
 } from '../types/ams';
 
 export const DEMO_THRESHOLDS = {
-  label: 'Demo values',
+  label: 'SLA policy',
   unclaimedAdminAlertHours: 2,
   ownerNoActionAlertHours: 24,
   adminEscalationAfterHours: 4, // 28h total since lastClinicalActionAt

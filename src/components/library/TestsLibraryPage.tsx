@@ -90,26 +90,6 @@ export function TestsLibraryPage() {
   const canCreate = canCreateLibraryAssets(activeRole);
   const isAdmin = canManageLibrarySettings(activeRole);
 
-  if (
-    libraryBuilderContext.mode === 'test-create' ||
-    libraryBuilderContext.mode === 'test-edit'
-  ) {
-    return (
-      <TestBuilderPage
-        editingId={libraryBuilderContext.editingId}
-        initialStep={libraryBuilderContext.step ?? 1}
-        focusField={builderFocusField}
-        onClose={(openDetailTestId) => {
-          setBuilderFocusField(undefined);
-          setLibraryBuilderContext({ mode: 'none' });
-          if (openDetailTestId) {
-            setSelectedTestId(openDetailTestId);
-          }
-        }}
-      />
-    );
-  }
-
   const tab = libraryRouteFilters.testsTab;
 
   const baseForTab = useMemo(() => {
@@ -220,6 +200,27 @@ export function TestsLibraryPage() {
     () => users.filter((u) => u.roles.some((r) => isStaffRole(r))),
     [users]
   );
+
+  if (
+    libraryBuilderContext.mode === 'test-create' ||
+    libraryBuilderContext.mode === 'test-edit'
+  ) {
+    return (
+      <TestBuilderPage
+        key={libraryBuilderContext.editingId ?? 'new'}
+        editingId={libraryBuilderContext.editingId}
+        initialStep={libraryBuilderContext.step ?? 1}
+        focusField={builderFocusField}
+        onClose={(openDetailTestId) => {
+          setBuilderFocusField(undefined);
+          setLibraryBuilderContext({ mode: 'none' });
+          if (openDetailTestId) {
+            setSelectedTestId(openDetailTestId);
+          }
+        }}
+      />
+    );
+  }
 
   const handleCopy = (src: LibraryTest) => {
     const res = copyLibraryTest(src.id);
@@ -395,7 +396,7 @@ export function TestsLibraryPage() {
             ? 'Templates are starting drafts labelled "Template, not validated". Use template to copy one, complete it, and validate before marking Ready.'
             : tab === 'Built-in'
             ? 'Built-in Fit India catalog with method summaries. Method summary only. Full instructions and safety note: Content not yet written.'
-            : 'Manage your centre’s validated and draft tests (Demo data).'
+            : 'Manage your centre’s validated and draft tests.'
         }
         backLabel={libraryReturnTarget?.label}
         onBack={

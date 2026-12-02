@@ -29,6 +29,8 @@ import {
 } from '../ui/dialog';
 import { EmptyState } from '../ui/state-wrappers';
 import { AthleteStatusLine, ReadinessChip } from '../ui/status-badge';
+import { canCoachSeeAthleteForRequest } from '../../lib/nutritionRules';
+import { CoachNutritionRequestControl } from '../nutrition/NutritionRequestModal';
 import { MarkAvailabilityModal } from './MarkAvailabilityModal';
 
 export function AthletesPage() {
@@ -137,7 +139,10 @@ export function AthletesPage() {
         if (athlete.status === 'Deactivated') return false;
         const perm = getReportPermissions(athlete.id, activeUserId, activeRole, rosters, sessions);
         const canClear = canClearOtherUnfit(athlete, activeUserId, activeRole, rosters, sessions);
-        return perm.canReport || canClear;
+        const canCoachReq =
+          activeRole === 'Coach' &&
+          canCoachSeeAthleteForRequest(athlete, activeUserId, rosters);
+        return perm.canReport || canClear || canCoachReq;
       }),
     [rows, activeUserId, activeRole, rosters, sessions]
   );
@@ -406,6 +411,7 @@ export function AthletesPage() {
                                     Clear Other
                                   </Button>
                                 )}
+                                <CoachNutritionRequestControl athlete={athlete} compact />
                               </div>
                             );
                           })()}

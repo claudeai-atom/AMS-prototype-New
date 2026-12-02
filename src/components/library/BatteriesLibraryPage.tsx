@@ -36,19 +36,6 @@ export function BatteriesLibraryPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const canCreate = canCreateLibraryAssets(activeRole);
 
-  if (
-    libraryBuilderContext.mode === 'battery-create' ||
-    libraryBuilderContext.mode === 'battery-edit'
-  ) {
-    return (
-      <BatteryBuilderPage
-        editingId={libraryBuilderContext.editingId}
-        initialStep={libraryBuilderContext.step ?? 1}
-        onClose={() => setLibraryBuilderContext({ mode: 'none' })}
-      />
-    );
-  }
-
   const tab = libraryRouteFilters.batteriesTab;
 
   const filtered = useMemo(() => {
@@ -63,6 +50,20 @@ export function BatteriesLibraryPage() {
       return true;
     });
   }, [libraryBatteries, tab, libraryRouteFilters.batteriesSearch]);
+
+  if (
+    libraryBuilderContext.mode === 'battery-create' ||
+    libraryBuilderContext.mode === 'battery-edit'
+  ) {
+    return (
+      <BatteryBuilderPage
+        key={libraryBuilderContext.editingId ?? 'new'}
+        editingId={libraryBuilderContext.editingId}
+        initialStep={libraryBuilderContext.step ?? 1}
+        onClose={() => setLibraryBuilderContext({ mode: 'none' })}
+      />
+    );
+  }
 
   const activeChips: ActiveFilterChip[] = [];
   if (tab !== 'All') {
@@ -192,7 +193,7 @@ export function BatteriesLibraryPage() {
     <div className="space-y-4">
       <PageHeader
         title="Test Batteries"
-        subtitle="Built-in Fit India 5-8 and Fit India 9-18 batteries plus your centre’s custom batteries (Demo data)."
+        subtitle="Built-in Fit India 5-8 and Fit India 9-18 batteries plus your centre’s custom batteries."
         backLabel={libraryReturnTarget?.label}
         onBack={libraryReturnTarget ? () => setNav(libraryReturnTarget.nav) : undefined}
         actions={

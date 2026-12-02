@@ -54,19 +54,6 @@ export function BenchmarksLibraryPage() {
   const canCreate = canCreateLibraryAssets(activeRole);
   const isAdmin = canApproveBenchmarks(activeRole);
 
-  if (
-    libraryBuilderContext.mode === 'benchmark-create' ||
-    libraryBuilderContext.mode === 'benchmark-edit'
-  ) {
-    return (
-      <BenchmarkBuilderPage
-        editingId={libraryBuilderContext.editingId}
-        initialStep={libraryBuilderContext.step ?? 1}
-        onClose={() => setLibraryBuilderContext({ mode: 'none' })}
-      />
-    );
-  }
-
   const tab = libraryRouteFilters.benchmarksTab;
   const formFilter = libraryRouteFilters.benchmarksForm;
 
@@ -91,6 +78,20 @@ export function BenchmarksLibraryPage() {
     formFilter,
     libraryRouteFilters.benchmarksSearch,
   ]);
+
+  if (
+    libraryBuilderContext.mode === 'benchmark-create' ||
+    libraryBuilderContext.mode === 'benchmark-edit'
+  ) {
+    return (
+      <BenchmarkBuilderPage
+        key={libraryBuilderContext.editingId ?? 'new'}
+        editingId={libraryBuilderContext.editingId}
+        initialStep={libraryBuilderContext.step ?? 1}
+        onClose={() => setLibraryBuilderContext({ mode: 'none' })}
+      />
+    );
+  }
 
   const activeChips: ActiveFilterChip[] = [];
   if (tab !== 'All') {
@@ -128,7 +129,7 @@ export function BenchmarksLibraryPage() {
               {b.hiddenFromAthletes && <StatusChip label="Hidden from athletes" tone="slate" />}
             </div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              {t?.name ?? 'Unknown test'} · Demo data
+              {t?.name ?? 'Unknown test'}
             </div>
           </div>
         );
@@ -180,7 +181,7 @@ export function BenchmarksLibraryPage() {
     <div className="space-y-4">
       <PageHeader
         title="Benchmarks"
-        subtitle="Demo data · Reference standards, cut-offs, and bands with single-Main enforcement per test measure."
+        subtitle="Reference standards, cut-offs, and bands with single-Main enforcement per test measure."
         backLabel={libraryReturnTarget?.label}
         onBack={libraryReturnTarget ? () => setNav(libraryReturnTarget.nav) : undefined}
         actions={
@@ -268,7 +269,7 @@ export function BenchmarksLibraryPage() {
           const t = libraryTests.find((x) => x.id === b.testId);
           return {
             title: b.name,
-            subtitle: `${t?.name ?? 'Unknown test'} · Demo data`,
+            subtitle: t?.name ?? 'Unknown test',
             badge: (
               <StatusChip
                 label={b.isMain ? 'Main' : b.state}
@@ -321,7 +322,7 @@ export function BenchmarksLibraryPage() {
         open={Boolean(selected)}
         onClose={() => setSelectedId(null)}
         title={selected?.name ?? ''}
-        subtitle={selected ? `${selectedTest?.name ?? 'Unknown test'} · Demo data` : undefined}
+        subtitle={selected ? selectedTest?.name ?? 'Unknown test' : undefined}
         footer={
           selected && (
             <>
@@ -471,7 +472,6 @@ export function BenchmarksLibraryPage() {
               {selected.hiddenFromAthletes && (
                 <StatusChip label="Hidden from athletes" tone="slate" />
               )}
-              <StatusChip label="Demo data" tone="neutral" />
               <WhatsThisPopover term="main-vs-reference" />
             </div>
 

@@ -85,7 +85,7 @@ export function SimulatedErrorState({ onRetry }: { onRetry?: () => void }) {
           Unable to load workspace data
         </h4>
         <p className="mt-1 max-w-md text-xs text-slate-500 dark:text-slate-400">
-          A temporary sync interruption occurred while reading local prototype state. Retry to restore the view.
+          A temporary sync interruption occurred while reading local workspace state. Retry to restore the view.
         </p>
         <Button
           size="sm"

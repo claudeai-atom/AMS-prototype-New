@@ -571,16 +571,16 @@ export function AdminDashboard() {
                     )}
                     {c.unclaimedAlertAdmin && (
                       <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
-                        Unclaimed &gt;{DEMO_THRESHOLDS.unclaimedAdminAlertHours}h ({DEMO_THRESHOLDS.label})
+                        Unclaimed &gt;{DEMO_THRESHOLDS.unclaimedAdminAlertHours}h
                       </span>
                     )}
                     {c.adminEscalationAlert ? (
                       <span className="rounded border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-800 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300">
-                        Escalated &gt;28h ({DEMO_THRESHOLDS.label})
+                        Escalated &gt;28h
                       </span>
                     ) : c.ownerInactionAlert ? (
                       <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
-                        Owner inaction &gt;24h ({DEMO_THRESHOLDS.label})
+                        Owner inaction &gt;24h
                       </span>
                     ) : null}
                   </div>

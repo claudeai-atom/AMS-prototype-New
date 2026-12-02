@@ -82,7 +82,33 @@ import {
   type PastImportParsedRow,
   type SessionUploadRowResult,
 } from '../lib/libraryRules';
+import {
+  applyAllergyRecheckToPlans,
+  canCoachSeeAthleteForRequest,
+  canRoleApproveOrRetireTemplate,
+  canRoleEditTemplates,
+  clonePlanWithoutPersonalData,
+  cloneSlotsForDraft,
+  containsSensitiveNutritionTerms,
+  evaluatePlanPublishChecks,
+  getActiveAssignmentsForAthlete,
+  getAgeOnDate,
+  getAssignmentStatus,
+  getAthleteConsentStatus,
+  getCoachCooldownDaysRemaining,
+  getOpenRequestForAthlete,
+  getPublishedPlanForAthlete,
+  getSlotsForDayType,
+  isSlotAllDoNotFollow,
+  isTargetAllowedForAthlete,
+  isUnder18OnDate,
+  isWithinLateEntryWindow,
+  suggestDayTypeFromCalendar,
+  validateCheckupForSubmit,
+  validateStarterFormForSubmit,
+} from '../lib/nutritionRules';
 import type {
+  AllergySeverity,
   AppNotification,
   Athlete,
   AttendanceStatus,
@@ -113,6 +139,29 @@ import type {
   MedicalCase,
   NotConductedReason,
   NotTestedReason,
+  NutritionAccessLogEntry,
+  NutritionActionCard,
+  NutritionAdminSettings,
+  NutritionAssignment,
+  NutritionCheckup,
+  NutritionCheckupType,
+  NutritionCoachReviewRequest,
+  NutritionConsentRecord,
+  NutritionDayType,
+  NutritionFieldAttribution,
+  NutritionMealCheckStatus,
+  NutritionMealLogEntry,
+  NutritionPlan,
+  NutritionReferenceRow,
+  NutritionRequestReason,
+  NutritionRosterJoinPrompt,
+  NutritionStarterForm,
+  NutritionSupportRequest,
+  NutritionTarget,
+  NutritionTemplate,
+  NutritionTemplatePreference,
+  NutritionTemplatePreferenceVariant,
+  NutritionMealSlot,
   PainValue,
   PostWindowCorrectionRequest,
   ProblemHistory,
@@ -158,6 +207,10 @@ export type NavSection =
   | 'my-tests'
   | 'my-results'
   | 'my-rosters'
+  | 'nutrition-admin'
+  | 'nutrition-queue'
+  | 'nutrition'
+  | 'my-nutrition'
   | 'access-denied';
 
 export interface LibraryResultsContext {
@@ -839,6 +892,178 @@ export interface AmsStore extends SeedState {
     benchmarkId: string,
     resultIds: string[]
   ) => { ok: boolean; updatedCount?: number; error?: string };
+
+  // Nutrition Stage 1
+  recordNutritionAccess: (action: string, athleteId?: string) => void;
+  assignNutritionist: (input: {
+    targetType: 'Athlete' | 'Roster';
+    athleteId?: string;
+    rosterId?: string;
+    nutritionistId: string;
+    endDate: string;
+    fromRequestId?: string;
+  }) => { ok: boolean; assignmentId?: string; error?: string };
+  respondRosterNutritionPrompt: (
+    promptId: string,
+    decision: 'Added' | 'Not now'
+  ) => { ok: boolean; error?: string };
+  submitNutritionRequest: (input: {
+    athleteId: string;
+    reason: NutritionRequestReason;
+    note?: string;
+  }) => { ok: boolean; requestId?: string; error?: string };
+  decideNutritionRequest: (
+    requestId: string,
+    decision: 'Not taken forward' | 'Already covered',
+    reason?: string
+  ) => { ok: boolean; error?: string };
+  respondCoachNutritionNotice: (
+    requestId: string,
+    decision: 'Agreed' | 'Declined'
+  ) => { ok: boolean; error?: string };
+  acceptNutritionConsent: (athleteId: string) => { ok: boolean; error?: string };
+  declineNutritionConsent: (athleteId: string) => { ok: boolean; error?: string };
+  withdrawNutritionConsent: (athleteId: string) => { ok: boolean; error?: string };
+  recordGuardianNutritionConsent: (input: {
+    athleteId: string;
+    date: string;
+    givenBy: string;
+    reference: string;
+  }) => { ok: boolean; error?: string };
+  saveNutritionStarterDraft: (
+    athleteId: string,
+    patch: Partial<NutritionStarterForm>,
+    changedSection?:
+      | 'foodPreference'
+      | 'allergies'
+      | 'foodsToAvoid'
+      | 'routine'
+      | 'supplements'
+  ) => { ok: boolean; error?: string };
+  submitNutritionStarterForm: (athleteId: string) => { ok: boolean; error?: string };
+  confirmNutritionAllergies: (athleteId: string) => { ok: boolean; error?: string };
+  // Nutrition Stage 2 Actions
+  startNutritionCheckup: (
+    athleteId: string,
+    type: NutritionCheckupType
+  ) => { ok: boolean; checkupId?: string; error?: string };
+  saveNutritionCheckupDraft: (
+    checkupId: string,
+    patch: Partial<NutritionCheckup>
+  ) => { ok: boolean; error?: string };
+  submitNutritionCheckup: (checkupId: string) => { ok: boolean; error?: string };
+  setNutritionWeightLimit: (
+    athleteId: string,
+    maxDeltaKg?: number
+  ) => { ok: boolean; error?: string };
+  dismissNutritionReviewPrompt: (key: string) => { ok: boolean; error?: string };
+  saveNutritionTarget: (
+    athleteId: string,
+    input: Omit<
+      NutritionTarget,
+      'id' | 'athleteId' | 'setById' | 'setByName' | 'createdAt' | 'updatedAt'
+    >,
+    existingTargetId?: string
+  ) => { ok: boolean; targetId?: string; error?: string };
+  deleteNutritionTarget: (targetId: string) => { ok: boolean; error?: string };
+  updateNutritionReferenceValues: (input: {
+    version: string;
+    sourceLine: string;
+    rows: NutritionReferenceRow[];
+  }) => { ok: boolean; error?: string };
+  saveNutritionTemplate: (input: {
+    id?: string;
+    name: string;
+    dayType: NutritionDayType;
+    preference: NutritionTemplatePreference;
+    slots: NutritionMealSlot[];
+    preferenceVariants: NutritionTemplatePreferenceVariant[];
+    notes: string;
+  }) => { ok: boolean; templateId?: string; error?: string };
+  createNewVersionFromApprovedTemplate: (
+    templateId: string
+  ) => { ok: boolean; templateId?: string; error?: string };
+  approveNutritionTemplate: (templateId: string) => { ok: boolean; error?: string };
+  retireNutritionTemplate: (templateId: string) => { ok: boolean; error?: string };
+  createNutritionPlan: (input: {
+    athleteId: string;
+    sourceType: 'Template' | 'Copy' | 'Blank';
+    sourceTemplateId?: string;
+    copiedFromPlanId?: string;
+  }) => { ok: boolean; planId?: string; error?: string };
+  createNewPlanVersionDraft: (
+    planId: string
+  ) => { ok: boolean; planId?: string; error?: string };
+  saveNutritionPlanDraft: (
+    planId: string,
+    patch: Partial<NutritionPlan>
+  ) => { ok: boolean; error?: string };
+  confirmPlanDayType: (
+    planId: string,
+    dayType: NutritionDayType
+  ) => { ok: boolean; error?: string };
+  publishNutritionPlan: (
+    planId: string,
+    whatChanged: string
+  ) => { ok: boolean; error?: string };
+  endNutritionPlan: (
+    planId: string,
+    reason: string
+  ) => { ok: boolean; error?: string };
+  // Nutrition Stage 3 Actions
+  updateNutritionAdminSettings: (
+    patch: Partial<NutritionAdminSettings>
+  ) => { ok: boolean; error?: string };
+  logAthleteMealCheck: (input: {
+    athleteId: string;
+    planId: string;
+    slotId: string;
+    slotName: string;
+    dayType: NutritionDayType;
+    scheduledDate: string;
+    status: NutritionMealCheckStatus;
+  }) => { ok: boolean; error?: string };
+  ateAsPlannedToday: (athleteId: string) => {
+    ok: boolean;
+    addedOrUpdatedIds?: string[];
+    previousSnapshot?: NutritionMealLogEntry[];
+    error?: string;
+  };
+  undoAteAsPlanned: (previousSnapshot: NutritionMealLogEntry[]) => void;
+  acknowledgePlanInstruction: (
+    athleteId: string,
+    planId: string,
+    version: number,
+    instructionKey: string
+  ) => { ok: boolean; error?: string };
+  createNutritionActionCard: (input: {
+    title: string;
+    targetType: 'Athlete' | 'Roster';
+    athleteId?: string;
+    rosterId?: string;
+    validFrom: string;
+    validTo: string;
+  }) => { ok: boolean; cardId?: string; error?: string };
+  markActionCardDone: (cardId: string) => { ok: boolean; error?: string };
+  setAthleteNeedsReminder: (
+    athleteId: string,
+    needsReminder: boolean
+  ) => { ok: boolean; error?: string };
+  setAthleteCoverageLimit: (
+    athleteId: string,
+    coverageLimitPct?: number
+  ) => { ok: boolean; error?: string };
+  setAthleteHiddenFromCoach: (
+    athleteId: string,
+    hidden: boolean,
+    reason: string
+  ) => { ok: boolean; error?: string };
+  coachAskNutritionistToReview: (
+    athleteId: string
+  ) => { ok: boolean; error?: string };
+  markCoachReviewRequestReviewed: (
+    requestId: string
+  ) => { ok: boolean; error?: string };
 }
 
 const uid = (prefix: string) =>
@@ -916,6 +1141,26 @@ function captureSnapshot(state: AmsStore, label: string): UndoSnapshot {
       lateEntryRequests: state.lateEntryRequests,
       correctionRequests: state.correctionRequests,
       importBatches: state.importBatches,
+      nutritionAssignments: state.nutritionAssignments,
+      nutritionRequests: state.nutritionRequests,
+      nutritionRosterJoinPrompts: state.nutritionRosterJoinPrompts,
+      nutritionConsents: state.nutritionConsents,
+      nutritionStarterForms: state.nutritionStarterForms,
+      nutritionAccessLog: state.nutritionAccessLog,
+      nutritionCheckups: state.nutritionCheckups,
+      nutritionWeightLimits: state.nutritionWeightLimits,
+      nutritionDismissedPrompts: state.nutritionDismissedPrompts,
+      nutritionTargets: state.nutritionTargets,
+      nutritionReferenceValues: state.nutritionReferenceValues,
+      nutritionTemplates: state.nutritionTemplates,
+      nutritionPlans: state.nutritionPlans,
+      nutritionAdminSettings: state.nutritionAdminSettings,
+      nutritionMealLogs: state.nutritionMealLogs,
+      nutritionActionCards: state.nutritionActionCards,
+      nutritionFollowUps: state.nutritionFollowUps,
+      nutritionCoachHides: state.nutritionCoachHides,
+      nutritionCoachReviewRequests: state.nutritionCoachReviewRequests,
+      nutritionInstructionAcks: state.nutritionInstructionAcks,
       deletedProgrammeAudits: state.deletedProgrammeAudits,
     },
   };
@@ -1487,11 +1732,67 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
         withAttReminders,
         clockIso
       );
+      const nextToday = clockIso.slice(0, 10);
+      const updatedConsents: Record<string, NutritionConsentRecord> = { ...state.nutritionConsents };
+      for (const ath of state.athletes) {
+        const rec = updatedConsents[ath.id];
+        if (
+          rec &&
+          rec.choice === 'Accepted' &&
+          rec.acceptedByUnder18Guardian &&
+          getAgeOnDate(ath.dateOfBirth, nextToday) >= 18
+        ) {
+          updatedConsents[ath.id] = {
+            ...rec,
+            choice: 'Pending',
+            turned18ReconsentPending: true,
+          };
+        }
+      }
+
+      // Strictly neutral "Review date passed" notifications for Nutritionist when plan/check-up reviewDate < nextToday
+      const existingKeys = new Set(
+        withCaseAlerts.map((n) => n.reminderKey).filter((k): k is string => Boolean(k))
+      );
+      const reviewNotifs: AppNotification[] = [];
+      for (const ath of state.athletes) {
+        if (ath.status === 'Deactivated') continue;
+        const activeAssign = getActiveAssignmentsForAthlete(
+          ath,
+          state.nutritionAssignments,
+          state.rosters,
+          nextToday
+        )[0];
+        if (!activeAssign) continue;
+        const consent = getAthleteConsentStatus(ath, updatedConsents, nextToday);
+        if (!consent.hasActiveConsent) continue;
+
+        const pubPlan = getPublishedPlanForAthlete(ath.id, state.nutritionPlans);
+        if (pubPlan?.reviewDate && pubPlan.reviewDate < nextToday) {
+          const rKey = `nutri-rev-plan-${pubPlan.id}-${pubPlan.reviewDate}`;
+          if (!existingKeys.has(rKey)) {
+            existingKeys.add(rKey);
+            reviewNotifs.push({
+              id: uid('notif'),
+              targetUserId: activeAssign.nutritionistId,
+              targetRole: 'Nutritionist',
+              reminderKey: rKey,
+              message: 'Review date passed',
+              createdAt: clockIso,
+              read: false,
+              linkView: 'nutrition-queue',
+            });
+          }
+        }
+      }
+
       return {
         demoClock: clockIso,
         sessions: synced.sessions,
         cases: synced.cases,
-        notifications: withCaseAlerts,
+        notifications:
+          reviewNotifs.length > 0 ? [...reviewNotifs, ...withCaseAlerts] : withCaseAlerts,
+        nutritionConsents: updatedConsents,
       };
     }),
 
@@ -1618,7 +1919,7 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
         return sess;
       }),
     }));
-    return 'Simulated high session RPE load spike (1500 AU) for Niharika Subramanian.';
+    return 'Recorded high session RPE load spike (1500 AU) for Niharika Subramanian.';
   },
 
   markNotificationRead: (id) =>
@@ -1695,6 +1996,69 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
       const existing = s.rosters.find((r) => r.id === rosterId);
       if (!existing) return s;
       const nextMemberIds = partial.athleteIds ?? existing.athleteIds;
+      const prevSet = new Set(existing.athleteIds);
+      const nextSet = new Set(nextMemberIds);
+      const addedIds = nextMemberIds.filter((id) => !prevSet.has(id));
+      const removedIds = existing.athleteIds.filter((id) => !nextSet.has(id));
+      const { date: today } = parseClock(s.demoClock);
+
+      const activeRosterAssignments = s.nutritionAssignments.filter(
+        (a) =>
+          a.targetType === 'Roster' &&
+          a.rosterId === rosterId &&
+          getAssignmentStatus(a, today) !== 'Ended'
+      );
+
+      let nextPrompts = [...s.nutritionRosterJoinPrompts];
+      if (activeRosterAssignments.length > 0 && addedIds.length > 0) {
+        for (const assign of activeRosterAssignments) {
+          for (const aid of addedIds) {
+            if (assign.coveredAthleteIds.includes(aid)) continue;
+            const existsPending = nextPrompts.some(
+              (p) =>
+                p.assignmentId === assign.id &&
+                p.athleteId === aid &&
+                p.status === 'Pending'
+            );
+            if (!existsPending) {
+              nextPrompts = [
+                {
+                  id: uid('nutri-join'),
+                  assignmentId: assign.id,
+                  rosterId,
+                  athleteId: aid,
+                  createdAt: s.demoClock,
+                  status: 'Pending',
+                },
+                ...nextPrompts,
+              ];
+            }
+          }
+        }
+      }
+
+      if (removedIds.length > 0) {
+        nextPrompts = nextPrompts.map((p) =>
+          p.rosterId === rosterId && removedIds.includes(p.athleteId) && p.status === 'Pending'
+            ? { ...p, status: 'Not now', decidedAt: s.demoClock, decidedByName: 'System' }
+            : p
+        );
+      }
+
+      const nextAssignments =
+        removedIds.length > 0
+          ? s.nutritionAssignments.map((a) =>
+              a.targetType === 'Roster' && a.rosterId === rosterId
+                ? {
+                    ...a,
+                    coveredAthleteIds: a.coveredAthleteIds.filter(
+                      (id) => !removedIds.includes(id)
+                    ),
+                  }
+                : a
+            )
+          : s.nutritionAssignments;
+
       return {
         lastUndo: captureSnapshot(s, `Update roster ${partial.name ?? existing.name}`),
         rosters: s.rosters.map((r) =>
@@ -1711,19 +2075,14 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
           if (a.rosterId === rosterId) return { ...a, rosterId: '' };
           return a;
         }),
+        nutritionAssignments: nextAssignments,
+        nutritionRosterJoinPrompts: nextPrompts,
       };
     }),
 
-  updateRosterMembers: (rosterId, athleteIds) =>
-    set((s) => ({
-      lastUndo: captureSnapshot(s, 'Update roster members'),
-      rosters: s.rosters.map((r) => (r.id === rosterId ? { ...r, athleteIds } : r)),
-      athletes: s.athletes.map((a) => {
-        if (athleteIds.includes(a.id)) return { ...a, rosterId };
-        if (a.rosterId === rosterId) return { ...a, rosterId: '' };
-        return a;
-      }),
-    })),
+  updateRosterMembers: (rosterId, athleteIds) => {
+    get().updateRoster(rosterId, { athleteIds });
+  },
 
   deleteRoster: (rosterId) =>
     set((s) => {
@@ -6379,7 +6738,7 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
     const newId = uid('bm');
     const created: LibraryBenchmark = {
       id: newId,
-      name: (draft.name ?? 'Untitled Benchmark (Demo data)').trim(),
+      name: (draft.name ?? 'Untitled Benchmark').trim(),
       testId: draft.testId ?? '',
       measureKey: draft.measureKey ?? 'main',
       criterionId: draft.criterionId,
@@ -8275,4 +8634,2018 @@ export const useAmsStore = create<AmsStore>((set, get) => ({
     });
     return { ok: true, updatedCount };
   },
+
+  // ============================================================================
+  // NUTRITION STAGE 1 ACTIONS
+  // ============================================================================
+
+  recordNutritionAccess: (action, athleteId) => {
+    const state = get();
+    if (state.activeRole !== 'Nutritionist' && state.activeRole !== 'Coach') return;
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    const entry: NutritionAccessLogEntry = {
+      id: uid('nutri-log'),
+      actorId: state.activeUserId,
+      actorName: actor?.name ?? state.activeRole,
+      actorRole: state.activeRole,
+      athleteId,
+      action,
+      timestamp: state.demoClock,
+    };
+    set((s) => ({
+      nutritionAccessLog: [entry, ...s.nutritionAccessLog].slice(0, 200),
+    }));
+  },
+
+  assignNutritionist: (input) => {
+    const state = get();
+    if (state.activeRole !== 'Admin') {
+      return { ok: false, error: 'Only an Admin can assign a Nutritionist.' };
+    }
+    if (!input.endDate) {
+      return { ok: false, error: 'End date is required.' };
+    }
+    const { date: today } = parseClock(state.demoClock);
+    if (input.endDate < today) {
+      return { ok: false, error: 'End date must be today or in the future.' };
+    }
+    const nutritionist = state.users.find(
+      (u) => u.id === input.nutritionistId && u.roles.includes('Nutritionist')
+    );
+    if (!nutritionist) {
+      return { ok: false, error: 'Select a valid Nutritionist.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    let coveredAthleteIds: string[] = [];
+    if (input.targetType === 'Athlete') {
+      if (!input.athleteId) return { ok: false, error: 'Select an athlete.' };
+      coveredAthleteIds = [input.athleteId];
+    } else {
+      const roster = state.rosters.find((r) => r.id === input.rosterId);
+      if (!roster) return { ok: false, error: 'Select a roster.' };
+      coveredAthleteIds = state.athletes
+        .filter(
+          (a) =>
+            a.status !== 'Deactivated' &&
+            (a.rosterId === roster.id || roster.athleteIds.includes(a.id))
+        )
+        .map((a) => a.id);
+    }
+
+    const assignmentId = uid('nutri-assign');
+    const newAssignment: NutritionAssignment = {
+      id: assignmentId,
+      targetType: input.targetType,
+      athleteId: input.targetType === 'Athlete' ? input.athleteId : undefined,
+      rosterId: input.targetType === 'Roster' ? input.rosterId : undefined,
+      coveredAthleteIds,
+      nutritionistId: nutritionist.id,
+      assignedById: state.activeUserId,
+      assignedByName: actor?.name ?? 'Admin',
+      assignedAt: state.demoClock,
+      startDate: today,
+      endDate: input.endDate,
+    };
+
+    // Ensure consent record exists as Pending (guardian pending if < 18) for covered athletes
+    const nextConsents: Record<string, NutritionConsentRecord> = {
+      ...state.nutritionConsents,
+    };
+    for (const aid of coveredAthleteIds) {
+      if (!nextConsents[aid]) {
+        nextConsents[aid] = {
+          athleteId: aid,
+          choice: 'Pending',
+          coachViewEnabled: true,
+        };
+      }
+    }
+
+    set((s) => ({
+      lastUndo: captureSnapshot(s, 'Assign Nutritionist'),
+      nutritionAssignments: [newAssignment, ...s.nutritionAssignments],
+      nutritionConsents: nextConsents,
+      nutritionRequests: input.fromRequestId
+        ? s.nutritionRequests.map((r) =>
+            r.id === input.fromRequestId
+              ? {
+                  ...r,
+                  status: 'Assigned',
+                  decidedAt: s.demoClock,
+                  decidedById: s.activeUserId,
+                  decidedByName: actor?.name ?? 'Admin',
+                  assignmentId,
+                }
+              : r
+          )
+        : s.nutritionRequests,
+    }));
+    return { ok: true, assignmentId };
+  },
+
+  respondRosterNutritionPrompt: (promptId, decision) => {
+    const state = get();
+    if (state.activeRole !== 'Admin') {
+      return { ok: false, error: 'Only an Admin can respond to roster assignment prompts.' };
+    }
+    const prompt = state.nutritionRosterJoinPrompts.find((p) => p.id === promptId);
+    if (!prompt || prompt.status !== 'Pending') {
+      return { ok: false, error: 'Prompt is no longer pending.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+
+    const nextConsents = { ...state.nutritionConsents };
+    if (decision === 'Added' && !nextConsents[prompt.athleteId]) {
+      nextConsents[prompt.athleteId] = {
+        athleteId: prompt.athleteId,
+        choice: 'Pending',
+        coachViewEnabled: true,
+      };
+    }
+
+    set((s) => ({
+      nutritionRosterJoinPrompts: s.nutritionRosterJoinPrompts.map((p) =>
+        p.id === promptId
+          ? {
+              ...p,
+              status: decision,
+              decidedAt: s.demoClock,
+              decidedByName: actor?.name ?? 'Admin',
+            }
+          : p
+      ),
+      nutritionAssignments:
+        decision === 'Added'
+          ? s.nutritionAssignments.map((a) =>
+              a.id === prompt.assignmentId &&
+              !a.coveredAthleteIds.includes(prompt.athleteId)
+                ? {
+                    ...a,
+                    coveredAthleteIds: [...a.coveredAthleteIds, prompt.athleteId],
+                  }
+                : a
+            )
+          : s.nutritionAssignments,
+      nutritionConsents: nextConsents,
+    }));
+    return { ok: true };
+  },
+
+  submitNutritionRequest: (input) => {
+    const state = get();
+    if (state.activeRole !== 'Athlete' && state.activeRole !== 'Coach') {
+      return { ok: false, error: 'Only an Athlete or Coach can submit this request.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    if (state.activeRole === 'Athlete' && actor?.athleteId !== input.athleteId) {
+      return { ok: false, error: 'Athletes can only request support for themselves.' };
+    }
+    const ath = state.athletes.find((a) => a.id === input.athleteId);
+    if (!ath) return { ok: false, error: 'Athlete not found.' };
+
+    if (
+      state.activeRole === 'Coach' &&
+      !canCoachSeeAthleteForRequest(ath, state.activeUserId, state.rosters)
+    ) {
+      return { ok: false, error: 'You can only request support for athletes on your rosters.' };
+    }
+
+    const { date: today } = parseClock(state.demoClock);
+    // Check if Nutritionist is already assigned
+    const alreadyAssigned = state.nutritionAssignments.some((a) => {
+      if (getAssignmentStatus(a, today) === 'Ended') return false;
+      if (a.targetType === 'Athlete') return a.athleteId === ath.id;
+      return Boolean(
+        a.rosterId &&
+          a.coveredAthleteIds.includes(ath.id) &&
+          (ath.rosterId === a.rosterId ||
+            state.rosters.find((r) => r.id === a.rosterId)?.athleteIds.includes(ath.id))
+      );
+    });
+    if (alreadyAssigned) {
+      return { ok: false, error: 'A Nutritionist is already assigned for this athlete.' };
+    }
+
+    if (getOpenRequestForAthlete(ath.id, state.nutritionRequests)) {
+      return { ok: false, error: 'A request is already open for this athlete.' };
+    }
+
+    if (state.activeRole === 'Coach') {
+      const cooldown = getCoachCooldownDaysRemaining(ath.id, state.nutritionRequests, today);
+      if (cooldown > 0) {
+        return {
+          ok: false,
+          error: `A previous request was declined. You can re-send after ${cooldown} more day(s).`,
+        };
+      }
+    }
+
+    const trimmedNote = (input.note ?? '').trim();
+    if (trimmedNote.length > 200) {
+      return { ok: false, error: 'Note must be 200 characters or fewer.' };
+    }
+
+    const requestId = uid('nutri-req');
+    const newReq: NutritionSupportRequest = {
+      id: requestId,
+      athleteId: ath.id,
+      requestedById: state.activeUserId,
+      requestedByName: actor?.name ?? state.activeRole,
+      requestedByRole: state.activeRole,
+      reason: input.reason,
+      note: trimmedNote || undefined,
+      createdAt: state.demoClock,
+      status: 'Waiting',
+      athleteAgreementStatus:
+        state.activeRole === 'Coach' ? 'Pending' : undefined,
+    };
+
+    const athleteUser = state.users.find((u) => u.athleteId === ath.id);
+    const neutralNotif: AppNotification | null =
+      state.activeRole === 'Coach' && athleteUser
+        ? {
+            id: uid('notif'),
+            targetUserId: athleteUser.id,
+            message: 'Your coach sent a support notice. Open your portal to review.',
+            createdAt: state.demoClock,
+            read: false,
+          }
+        : null;
+
+    const accessEntry: NutritionAccessLogEntry | null =
+      state.activeRole === 'Coach'
+        ? {
+            id: uid('nutri-log'),
+            actorId: state.activeUserId,
+            actorName: actor?.name ?? 'Coach',
+            actorRole: 'Coach',
+            athleteId: ath.id,
+            action: 'Submitted nutrition support request',
+            timestamp: state.demoClock,
+          }
+        : null;
+
+    set((s) => ({
+      nutritionRequests: [...s.nutritionRequests, newReq],
+      notifications: neutralNotif ? [neutralNotif, ...s.notifications] : s.notifications,
+      nutritionAccessLog: accessEntry
+        ? [accessEntry, ...s.nutritionAccessLog].slice(0, 200)
+        : s.nutritionAccessLog,
+    }));
+    return { ok: true, requestId };
+  },
+
+  decideNutritionRequest: (requestId, decision, reason) => {
+    const state = get();
+    if (state.activeRole !== 'Admin') {
+      return { ok: false, error: 'Only an Admin can decide requests.' };
+    }
+    const req = state.nutritionRequests.find((r) => r.id === requestId);
+    if (!req || req.status !== 'Waiting') {
+      return { ok: false, error: 'Request is no longer waiting.' };
+    }
+    if (decision === 'Not taken forward' && !reason?.trim()) {
+      return { ok: false, error: 'Enter a short reason.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+
+    set((s) => ({
+      nutritionRequests: s.nutritionRequests.map((r) =>
+        r.id === requestId
+          ? {
+              ...r,
+              status: decision,
+              decidedAt: s.demoClock,
+              decidedById: s.activeUserId,
+              decidedByName: actor?.name ?? 'Admin',
+              notTakenForwardReason:
+                decision === 'Not taken forward' ? reason!.trim() : undefined,
+            }
+          : r
+      ),
+    }));
+    return { ok: true };
+  },
+
+  respondCoachNutritionNotice: (requestId, decision) => {
+    const state = get();
+    if (state.activeRole !== 'Athlete') {
+      return { ok: false, error: 'Only the athlete can respond to this notice.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    const req = state.nutritionRequests.find((r) => r.id === requestId);
+    if (!req || req.athleteId !== actor?.athleteId) {
+      return { ok: false, error: 'Request not found for your account.' };
+    }
+
+    set((s) => ({
+      nutritionRequests: s.nutritionRequests.map((r) =>
+        r.id === requestId
+          ? {
+              ...r,
+              athleteAgreementStatus: decision,
+              athleteAgreementAt: s.demoClock,
+              ...(decision === 'Declined' && r.status === 'Waiting'
+                ? {
+                    status: 'Not taken forward' as const,
+                    decidedAt: s.demoClock,
+                    decidedById: s.activeUserId,
+                    decidedByName: actor?.name ?? 'Athlete',
+                    notTakenForwardReason: 'Athlete chose Not now',
+                  }
+                : {}),
+            }
+          : r
+      ),
+    }));
+    return { ok: true };
+  },
+
+  acceptNutritionConsent: (athleteId) => {
+    const state = get();
+    if (state.activeRole !== 'Athlete') {
+      return { ok: false, error: 'Only the athlete can accept consent here.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    if (actor?.athleteId !== athleteId) {
+      return { ok: false, error: 'You can only accept consent for your own profile.' };
+    }
+    const ath = state.athletes.find((a) => a.id === athleteId);
+    if (!ath) return { ok: false, error: 'Athlete not found.' };
+    const { date: today } = parseClock(state.demoClock);
+    if (isUnder18OnDate(ath, today)) {
+      return {
+        ok: false,
+        error: 'Waiting for guardian consent recorded by your centre.',
+      };
+    }
+
+    set((s) => ({
+      nutritionConsents: {
+        ...s.nutritionConsents,
+        [athleteId]: {
+          ...(s.nutritionConsents[athleteId] ?? {
+            athleteId,
+            coachViewEnabled: true,
+          }),
+          athleteId,
+          choice: 'Accepted',
+          acceptedAt: s.demoClock,
+          acceptedByUnder18Guardian: false,
+          turned18ReconsentPending: false,
+          withdrawnAt: undefined,
+        },
+      },
+    }));
+    return { ok: true };
+  },
+
+  declineNutritionConsent: (athleteId) => {
+    const state = get();
+    if (state.activeRole !== 'Athlete') {
+      return { ok: false, error: 'Only the athlete can respond here.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    if (actor?.athleteId !== athleteId) {
+      return { ok: false, error: 'You can only update your own consent.' };
+    }
+    set((s) => ({
+      nutritionConsents: {
+        ...s.nutritionConsents,
+        [athleteId]: {
+          ...(s.nutritionConsents[athleteId] ?? {
+            athleteId,
+            coachViewEnabled: true,
+          }),
+          athleteId,
+          choice: 'Not now',
+        },
+      },
+    }));
+    return { ok: true };
+  },
+
+  withdrawNutritionConsent: (athleteId) => {
+    const state = get();
+    if (state.activeRole !== 'Athlete') {
+      return { ok: false, error: 'Only the athlete can withdraw consent.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    if (actor?.athleteId !== athleteId) {
+      return { ok: false, error: 'You can only withdraw your own consent.' };
+    }
+    set((s) => ({
+      nutritionConsents: {
+        ...s.nutritionConsents,
+        [athleteId]: {
+          ...(s.nutritionConsents[athleteId] ?? {
+            athleteId,
+            coachViewEnabled: true,
+          }),
+          athleteId,
+          choice: 'Withdrawn',
+          withdrawnAt: s.demoClock,
+          coachViewEnabled: false,
+        },
+      },
+    }));
+    return { ok: true };
+  },
+
+  recordGuardianNutritionConsent: (input) => {
+    const state = get();
+    if (state.activeRole !== 'Admin') {
+      return { ok: false, error: 'Only an Admin can record guardian consent.' };
+    }
+    const ath = state.athletes.find((a) => a.id === input.athleteId);
+    if (!ath) return { ok: false, error: 'Athlete not found.' };
+    const { date: today } = parseClock(state.demoClock);
+    if (!isUnder18OnDate(ath, today)) {
+      return {
+        ok: false,
+        error: 'Athlete is 18 or over and must review and accept directly.',
+      };
+    }
+    if (!input.date.trim() || !input.givenBy.trim() || !input.reference.trim()) {
+      return { ok: false, error: 'Date, who gave it, and reference are all required.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    set((s) => ({
+      nutritionConsents: {
+        ...s.nutritionConsents,
+        [input.athleteId]: {
+          athleteId: input.athleteId,
+          choice: 'Accepted',
+          acceptedAt: s.demoClock,
+          acceptedByUnder18Guardian: true,
+          turned18ReconsentPending: false,
+          coachViewEnabled: true,
+          guardianConsent: {
+            date: input.date.trim(),
+            givenBy: input.givenBy.trim(),
+            reference: input.reference.trim(),
+            recordedById: s.activeUserId,
+            recordedByName: actor?.name ?? 'Admin',
+            recordedAt: s.demoClock,
+            recordedWhileUnder18: true,
+          },
+        },
+      },
+    }));
+    return { ok: true };
+  },
+
+  saveNutritionStarterDraft: (athleteId, patch, changedSection) => {
+    const state = get();
+    if (state.activeRole !== 'Athlete' && state.activeRole !== 'Nutritionist') {
+      return { ok: false, error: 'Not allowed to edit starter form.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    if (state.activeRole === 'Athlete' && actor?.athleteId !== athleteId) {
+      return { ok: false, error: 'Athletes can only edit their own starter form.' };
+    }
+    const existing: NutritionStarterForm = state.nutritionStarterForms[athleteId] ?? {
+      athleteId,
+      status: 'Not started',
+      currentStep: 1,
+      checkupOpened: false,
+      noKnownAllergies: false,
+      allergies: [],
+      foodsToAvoid: '',
+      dailyRoutine: '',
+      mealTimes: '',
+      noSupplementsTaken: false,
+      supplements: [],
+    };
+    if (existing.checkupOpened && state.activeRole === 'Athlete') {
+      return { ok: false, error: 'Changes go through your nutritionist.' };
+    }
+
+    const attr: NutritionFieldAttribution = {
+      enteredById: state.activeUserId,
+      enteredByName: actor?.name ?? state.activeRole,
+      enteredByRole: state.activeRole,
+      enteredAt: state.demoClock,
+    };
+
+    const nextForm: NutritionStarterForm = {
+      ...existing,
+      ...patch,
+      athleteId,
+      status: existing.status === 'Submitted' ? 'Submitted' : 'Draft',
+      lastSavedAt: state.demoClock,
+      ...(changedSection === 'foodPreference' ? { foodPreferenceAttr: attr } : {}),
+      ...(changedSection === 'allergies'
+        ? {
+            allergiesAttr: attr,
+            // If allergies changed, clear prior confirmation so Nutritionist re-confirms
+            allergiesConfirmed: undefined,
+          }
+        : {}),
+      ...(changedSection === 'foodsToAvoid' ? { foodsToAvoidAttr: attr } : {}),
+      ...(changedSection === 'routine' ? { routineAttr: attr } : {}),
+      ...(changedSection === 'supplements' ? { supplementsAttr: attr } : {}),
+    };
+
+    set((s) => {
+      const recheck =
+        changedSection === 'allergies'
+          ? applyAllergyRecheckToPlans(athleteId, nextForm, s.nutritionPlans)
+          : { updatedPlans: s.nutritionPlans, newlyFlaggedCount: 0 };
+      const athleteUser = s.users.find((u) => u.athleteId === athleteId);
+      const extraNotif: AppNotification[] =
+        recheck.newlyFlaggedCount > 0 && athleteUser
+          ? [
+              {
+                id: uid('notif'),
+                targetUserId: athleteUser.id,
+                targetRole: 'Athlete',
+                message: 'Your plan was updated',
+                createdAt: s.demoClock,
+                read: false,
+                linkView: 'my-nutrition',
+              },
+            ]
+          : [];
+      return {
+        nutritionStarterForms: {
+          ...s.nutritionStarterForms,
+          [athleteId]: nextForm,
+        },
+        nutritionPlans: recheck.updatedPlans,
+        notifications:
+          extraNotif.length > 0 ? [...extraNotif, ...s.notifications] : s.notifications,
+      };
+    });
+    return { ok: true };
+  },
+
+  submitNutritionStarterForm: (athleteId) => {
+    const state = get();
+    if (state.activeRole !== 'Athlete' && state.activeRole !== 'Nutritionist') {
+      return { ok: false, error: 'Not allowed to submit starter form.' };
+    }
+    const form = state.nutritionStarterForms[athleteId];
+    if (!form) {
+      return { ok: false, error: 'Complete the starter form steps before submitting.' };
+    }
+    if (form.checkupOpened && state.activeRole === 'Athlete') {
+      return { ok: false, error: 'Changes go through your nutritionist.' };
+    }
+    const errors = validateStarterFormForSubmit(form);
+    if (errors.length > 0) {
+      return { ok: false, error: errors[0].message };
+    }
+    set((s) => {
+      const submittedForm: NutritionStarterForm = {
+        ...form,
+        status: 'Submitted',
+        currentStep: 6,
+        lastSavedAt: s.demoClock,
+        submittedAt: s.demoClock,
+      };
+      const recheck = applyAllergyRecheckToPlans(
+        athleteId,
+        submittedForm,
+        s.nutritionPlans
+      );
+      const athleteUser = s.users.find((u) => u.athleteId === athleteId);
+      const extraNotif: AppNotification[] =
+        recheck.newlyFlaggedCount > 0 && athleteUser
+          ? [
+              {
+                id: uid('notif'),
+                targetUserId: athleteUser.id,
+                targetRole: 'Athlete',
+                message: 'Your plan was updated',
+                createdAt: s.demoClock,
+                read: false,
+                linkView: 'my-nutrition',
+              },
+            ]
+          : [];
+      return {
+        nutritionStarterForms: {
+          ...s.nutritionStarterForms,
+          [athleteId]: submittedForm,
+        },
+        nutritionPlans: recheck.updatedPlans,
+        notifications:
+          extraNotif.length > 0 ? [...extraNotif, ...s.notifications] : s.notifications,
+      };
+    });
+    return { ok: true };
+  },
+
+  confirmNutritionAllergies: (athleteId) => {
+    const state = get();
+    if (state.activeRole !== 'Nutritionist') {
+      return { ok: false, error: 'Only a Nutritionist can confirm allergies.' };
+    }
+    const form = state.nutritionStarterForms[athleteId];
+    if (!form) {
+      return { ok: false, error: 'Starter form has not been completed yet.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    const { date: today } = parseClock(state.demoClock);
+    const accessEntry: NutritionAccessLogEntry = {
+      id: uid('nutri-log'),
+      actorId: state.activeUserId,
+      actorName: actor?.name ?? 'Nutritionist',
+      actorRole: 'Nutritionist',
+      athleteId,
+      action: 'Confirmed allergies on nutrition profile',
+      timestamp: state.demoClock,
+    };
+    set((s) => {
+      const confirmedForm: NutritionStarterForm = {
+        ...form,
+        allergiesConfirmed: {
+          confirmedDate: today,
+          confirmedById: state.activeUserId,
+          confirmedByName: actor?.name ?? 'Nutritionist',
+          confirmedAt: state.demoClock,
+        },
+      };
+      const recheck = applyAllergyRecheckToPlans(
+        athleteId,
+        confirmedForm,
+        s.nutritionPlans
+      );
+      const athleteUser = s.users.find((u) => u.athleteId === athleteId);
+      const extraNotif: AppNotification[] =
+        recheck.newlyFlaggedCount > 0 && athleteUser
+          ? [
+              {
+                id: uid('notif'),
+                targetUserId: athleteUser.id,
+                targetRole: 'Athlete',
+                message: 'Your plan was updated',
+                createdAt: s.demoClock,
+                read: false,
+                linkView: 'my-nutrition',
+              },
+            ]
+          : [];
+      return {
+        nutritionStarterForms: {
+          ...s.nutritionStarterForms,
+          [athleteId]: confirmedForm,
+        },
+        nutritionPlans: recheck.updatedPlans,
+        nutritionAccessLog: [accessEntry, ...s.nutritionAccessLog].slice(0, 200),
+        notifications:
+          extraNotif.length > 0 ? [...extraNotif, ...s.notifications] : s.notifications,
+      };
+    });
+    return { ok: true };
+  },
+
+  // ============================================================================
+  // NUTRITION STAGE 2 ACTIONS
+  // ============================================================================
+
+  startNutritionCheckup: (athleteId, type) => {
+    const state = get();
+    if (state.activeRole !== 'Nutritionist') {
+      return { ok: false, error: 'Only a Nutritionist can start a nutrition check-up.' };
+    }
+    const existingForAthlete = state.nutritionCheckups.filter((c) => c.athleteId === athleteId);
+    const existingDraft = existingForAthlete.find((c) => c.status === 'Draft');
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+
+    const existingStarter: NutritionStarterForm = state.nutritionStarterForms[athleteId] ?? {
+      athleteId,
+      status: 'Not started',
+      currentStep: 1,
+      checkupOpened: true,
+      noKnownAllergies: false,
+      allergies: [],
+      foodsToAvoid: '',
+      dailyRoutine: '',
+      mealTimes: '',
+      noSupplementsTaken: false,
+      supplements: [],
+    };
+
+    if (existingDraft) {
+      set((s) => ({
+        nutritionStarterForms: {
+          ...s.nutritionStarterForms,
+          [athleteId]: { ...existingStarter, checkupOpened: true },
+        },
+      }));
+      return { ok: true, checkupId: existingDraft.id };
+    }
+
+    const { date: today } = parseClock(state.demoClock);
+    const nextVersionNumber =
+      existingForAthlete.reduce((m, c) => Math.max(m, c.versionNumber), 0) + 1;
+    const checkupId = uid('nutri-chk');
+
+    const newCheckup: NutritionCheckup = {
+      id: checkupId,
+      athleteId,
+      formVersionLabel: 'Check-up form v1',
+      versionNumber: nextVersionNumber,
+      type,
+      status: 'Draft',
+      currentStep: 1,
+      createdAt: state.demoClock,
+      lastSavedAt: state.demoClock,
+      createdById: state.activeUserId,
+      createdByName: actor?.name ?? 'Nutritionist',
+      clinical: {
+        tiredness: false,
+        frequentIllness: false,
+        stomachIssues: false,
+        appetite: false,
+        note: '',
+      },
+      diet: {
+        recallRows: [{ id: uid('rec'), time: '', whatEaten: '', howMuch: '' }],
+        skippedMeals: '',
+        fluids: '',
+      },
+      trainingRecovery: {
+        dayTypes: '',
+        heatExposure: '',
+        fuellingAroundTraining: '',
+      },
+      environment: {
+        foodAccess: '',
+        whoCooks: '',
+        homeOrHostelFood: '',
+        cost: '',
+        travel: '',
+      },
+      behaviour: {
+        readinessToChange: '',
+        concerns: '',
+      },
+      output: {
+        findings: '',
+        problemStatement: { what: '', becauseOf: '', shownBy: '' },
+        goals: [],
+        reviewDate: addDays(today, 21),
+      },
+    };
+
+    const accessEntry: NutritionAccessLogEntry = {
+      id: uid('nutri-log'),
+      actorId: state.activeUserId,
+      actorName: actor?.name ?? 'Nutritionist',
+      actorRole: 'Nutritionist',
+      athleteId,
+      action: `Started Nutrition check-up (${type})`,
+      timestamp: state.demoClock,
+    };
+
+    set((s) => ({
+      nutritionCheckups: [newCheckup, ...s.nutritionCheckups],
+      nutritionStarterForms: {
+        ...s.nutritionStarterForms,
+        [athleteId]: { ...existingStarter, checkupOpened: true },
+      },
+      nutritionAccessLog: [accessEntry, ...s.nutritionAccessLog].slice(0, 200),
+    }));
+    return { ok: true, checkupId };
+  },
+
+  saveNutritionCheckupDraft: (checkupId, patch) => {
+    const state = get();
+    if (state.activeRole !== 'Nutritionist') {
+      return { ok: false, error: 'Only a Nutritionist can edit a check-up.' };
+    }
+    const existing = state.nutritionCheckups.find((c) => c.id === checkupId);
+    if (!existing) return { ok: false, error: 'Check-up not found.' };
+    if (existing.status === 'Submitted') {
+      return { ok: false, error: 'Submitted check-ups are read-only.' };
+    }
+
+    set((s) => ({
+      nutritionCheckups: s.nutritionCheckups.map((c) =>
+        c.id === checkupId
+          ? { ...c, ...patch, lastSavedAt: s.demoClock }
+          : c
+      ),
+    }));
+    return { ok: true };
+  },
+
+  submitNutritionCheckup: (checkupId) => {
+    const state = get();
+    if (state.activeRole !== 'Nutritionist') {
+      return { ok: false, error: 'Only a Nutritionist can submit a check-up.' };
+    }
+    const existing = state.nutritionCheckups.find((c) => c.id === checkupId);
+    if (!existing) return { ok: false, error: 'Check-up not found.' };
+    if (existing.status === 'Submitted') {
+      return { ok: false, error: 'This check-up is already submitted.' };
+    }
+    const errors = validateCheckupForSubmit(existing);
+    if (errors.length > 0) {
+      return { ok: false, error: errors[0].message };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    const accessEntry: NutritionAccessLogEntry = {
+      id: uid('nutri-log'),
+      actorId: state.activeUserId,
+      actorName: actor?.name ?? 'Nutritionist',
+      actorRole: 'Nutritionist',
+      athleteId: existing.athleteId,
+      action: `Submitted Nutrition check-up (${existing.formVersionLabel} #${existing.versionNumber})`,
+      timestamp: state.demoClock,
+    };
+    set((s) => ({
+      nutritionCheckups: s.nutritionCheckups.map((c) =>
+        c.id === checkupId
+          ? {
+              ...c,
+              status: 'Submitted',
+              currentStep: 7,
+              lastSavedAt: s.demoClock,
+              submittedAt: s.demoClock,
+            }
+          : c
+      ),
+      nutritionAccessLog: [accessEntry, ...s.nutritionAccessLog].slice(0, 200),
+    }));
+    return { ok: true };
+  },
+
+  setNutritionWeightLimit: (athleteId, maxDeltaKg) => {
+    const state = get();
+    if (state.activeRole !== 'Nutritionist') {
+      return { ok: false, error: 'Only a Nutritionist can set weight change limits.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    set((s) => {
+      const next = { ...s.nutritionWeightLimits };
+      if (maxDeltaKg === undefined || Number.isNaN(maxDeltaKg) || maxDeltaKg <= 0) {
+        delete next[athleteId];
+      } else {
+        next[athleteId] = {
+          athleteId,
+          maxDeltaKg,
+          setByName: actor?.name ?? 'Nutritionist',
+          setAt: s.demoClock,
+        };
+      }
+      return { nutritionWeightLimits: next };
+    });
+    return { ok: true };
+  },
+
+  dismissNutritionReviewPrompt: (key) => {
+    const state = get();
+    if (state.activeRole !== 'Nutritionist') {
+      return { ok: false, error: 'Only a Nutritionist can dismiss review prompts.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    set((s) => ({
+      nutritionDismissedPrompts: {
+        ...s.nutritionDismissedPrompts,
+        [key]: {
+          key,
+          dismissedAt: s.demoClock,
+          dismissedByName: actor?.name ?? 'Nutritionist',
+        },
+      },
+    }));
+    return { ok: true };
+  },
+
+  saveNutritionTarget: (athleteId, input, existingTargetId) => {
+    const state = get();
+    if (state.activeRole !== 'Nutritionist') {
+      return { ok: false, error: 'Only a Nutritionist can save nutrition targets.' };
+    }
+    const athlete = state.athletes.find((a) => a.id === athleteId);
+    if (!athlete) return { ok: false, error: 'Athlete not found.' };
+    const { date: today } = parseClock(state.demoClock);
+
+    if (!input.valueOrRange.trim()) {
+      return { ok: false, error: 'Enter a target value or range.' };
+    }
+    if (!input.reason.trim()) {
+      return { ok: false, error: 'A reason is required for every target.' };
+    }
+    const allowedCheck = isTargetAllowedForAthlete(input, athlete, today);
+    if (!allowedCheck.allowed) {
+      return { ok: false, error: allowedCheck.message };
+    }
+
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    if (existingTargetId) {
+      set((s) => ({
+        nutritionTargets: s.nutritionTargets.map((t) =>
+          t.id === existingTargetId
+            ? {
+                ...t,
+                ...input,
+                setById: s.activeUserId,
+                setByName: actor?.name ?? 'Nutritionist',
+                updatedAt: s.demoClock,
+              }
+            : t
+        ),
+      }));
+      return { ok: true, targetId: existingTargetId };
+    }
+
+    const targetId = uid('nutri-tgt');
+    const created: NutritionTarget = {
+      id: targetId,
+      athleteId,
+      ...input,
+      setById: state.activeUserId,
+      setByName: actor?.name ?? 'Nutritionist',
+      createdAt: state.demoClock,
+      updatedAt: state.demoClock,
+    };
+    set((s) => ({
+      nutritionTargets: [...s.nutritionTargets, created],
+    }));
+    return { ok: true, targetId };
+  },
+
+  deleteNutritionTarget: (targetId) => {
+    const state = get();
+    if (state.activeRole !== 'Nutritionist') {
+      return { ok: false, error: 'Only a Nutritionist can remove targets.' };
+    }
+    set((s) => ({
+      nutritionTargets: s.nutritionTargets.filter((t) => t.id !== targetId),
+      nutritionPlans: s.nutritionPlans.map((p) =>
+        p.status === 'Draft' && p.targetIds.includes(targetId)
+          ? { ...p, targetIds: p.targetIds.filter((id) => id !== targetId) }
+          : p
+      ),
+    }));
+    return { ok: true };
+  },
+
+  updateNutritionReferenceValues: (input) => {
+    const state = get();
+    if (state.activeRole !== 'Nutritionist') {
+      return { ok: false, error: 'Only a Nutritionist can edit reference values.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    set((s) => ({
+      nutritionReferenceValues: {
+        version: input.version.trim() || s.nutritionReferenceValues.version,
+        sourceLine: input.sourceLine.trim() || s.nutritionReferenceValues.sourceLine,
+        rows: input.rows,
+        updatedAt: s.demoClock,
+        updatedByName: actor?.name ?? 'Nutritionist',
+      },
+    }));
+    return { ok: true };
+  },
+
+  saveNutritionTemplate: (input) => {
+    const state = get();
+    if (!canRoleEditTemplates(state.activeRole)) {
+      return { ok: false, error: 'Only a Nutritionist can create or edit templates.' };
+    }
+    if (!input.name.trim()) {
+      return { ok: false, error: 'Template name is required.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+
+    if (input.id) {
+      const existing = state.nutritionTemplates.find((t) => t.id === input.id);
+      if (!existing) return { ok: false, error: 'Template not found.' };
+      if (existing.status === 'Retired') {
+        return { ok: false, error: 'Retired templates cannot be edited.' };
+      }
+      if (existing.status === 'Approved') {
+        // Editing an Approved template creates a new Draft version; published plans do not change
+        const maxVer = state.nutritionTemplates
+          .filter((t) => t.seriesId === existing.seriesId)
+          .reduce((m, t) => Math.max(m, t.version), existing.version);
+        const newId = uid('tpl');
+        const nextTemplate: NutritionTemplate = {
+          id: newId,
+          seriesId: existing.seriesId,
+          name: input.name.trim(),
+          dayType: input.dayType,
+          preference: input.preference,
+          status: 'Draft',
+          version: maxVer + 1,
+          authorId: state.activeUserId,
+          authorName: actor?.name ?? 'Nutritionist',
+          createdAt: state.demoClock,
+          updatedAt: state.demoClock,
+          slots: input.slots,
+          preferenceVariants: input.preferenceVariants,
+          notes: input.notes,
+        };
+        set((s) => ({
+          nutritionTemplates: [nextTemplate, ...s.nutritionTemplates],
+        }));
+        return { ok: true, templateId: newId };
+      }
+
+      set((s) => ({
+        nutritionTemplates: s.nutritionTemplates.map((t) =>
+          t.id === input.id
+            ? {
+                ...t,
+                name: input.name.trim(),
+                dayType: input.dayType,
+                preference: input.preference,
+                slots: input.slots,
+                preferenceVariants: input.preferenceVariants,
+                notes: input.notes,
+                updatedAt: s.demoClock,
+              }
+            : t
+        ),
+      }));
+      return { ok: true, templateId: input.id };
+    }
+
+    const templateId = uid('tpl');
+    const created: NutritionTemplate = {
+      id: templateId,
+      seriesId: uid('series'),
+      name: input.name.trim(),
+      dayType: input.dayType,
+      preference: input.preference,
+      status: 'Draft',
+      version: 1,
+      authorId: state.activeUserId,
+      authorName: actor?.name ?? 'Nutritionist',
+      createdAt: state.demoClock,
+      updatedAt: state.demoClock,
+      slots: input.slots,
+      preferenceVariants: input.preferenceVariants,
+      notes: input.notes,
+    };
+    set((s) => ({
+      nutritionTemplates: [created, ...s.nutritionTemplates],
+    }));
+    return { ok: true, templateId };
+  },
+
+  createNewVersionFromApprovedTemplate: (templateId) => {
+    const state = get();
+    if (!canRoleEditTemplates(state.activeRole)) {
+      return { ok: false, error: 'Only a Nutritionist can create a new template version.' };
+    }
+    const existing = state.nutritionTemplates.find((t) => t.id === templateId);
+    if (!existing) return { ok: false, error: 'Template not found.' };
+    const maxVer = state.nutritionTemplates
+      .filter((t) => t.seriesId === existing.seriesId)
+      .reduce((m, t) => Math.max(m, t.version), existing.version);
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    const newId = uid('tpl');
+    const nextTemplate: NutritionTemplate = {
+      id: newId,
+      seriesId: existing.seriesId,
+      name: existing.name,
+      dayType: existing.dayType,
+      preference: existing.preference,
+      status: 'Draft',
+      version: maxVer + 1,
+      authorId: state.activeUserId,
+      authorName: actor?.name ?? 'Nutritionist',
+      createdAt: state.demoClock,
+      updatedAt: state.demoClock,
+      slots: cloneSlotsForDraft(existing.slots, true),
+      preferenceVariants: existing.preferenceVariants.map((pv) => ({
+        ...pv,
+        slots: cloneSlotsForDraft(pv.slots, true),
+      })),
+      notes: existing.notes,
+    };
+    set((s) => ({
+      nutritionTemplates: [nextTemplate, ...s.nutritionTemplates],
+    }));
+    return { ok: true, templateId: newId };
+  },
+
+  approveNutritionTemplate: (templateId) => {
+    const state = get();
+    if (!canRoleApproveOrRetireTemplate(state.activeRole)) {
+      return { ok: false, error: 'Only Admin or Nutritionist can approve templates.' };
+    }
+    const existing = state.nutritionTemplates.find((t) => t.id === templateId);
+    if (!existing) return { ok: false, error: 'Template not found.' };
+    if (existing.status !== 'Draft') {
+      return { ok: false, error: 'Only Draft templates can be approved.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    set((s) => ({
+      nutritionTemplates: s.nutritionTemplates.map((t) =>
+        t.id === templateId
+          ? {
+              ...t,
+              status: 'Approved',
+              approvedById: s.activeUserId,
+              approvedByName: actor?.name ?? s.activeRole,
+              approvedAt: s.demoClock,
+              updatedAt: s.demoClock,
+            }
+          : t
+      ),
+    }));
+    return { ok: true };
+  },
+
+  retireNutritionTemplate: (templateId) => {
+    const state = get();
+    if (!canRoleApproveOrRetireTemplate(state.activeRole)) {
+      return { ok: false, error: 'Only Admin or Nutritionist can retire templates.' };
+    }
+    const existing = state.nutritionTemplates.find((t) => t.id === templateId);
+    if (!existing) return { ok: false, error: 'Template not found.' };
+    if (existing.status === 'Retired') {
+      return { ok: false, error: 'Template is already retired.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    set((s) => ({
+      nutritionTemplates: s.nutritionTemplates.map((t) =>
+        t.id === templateId
+          ? {
+              ...t,
+              status: 'Retired',
+              retiredById: s.activeUserId,
+              retiredByName: actor?.name ?? s.activeRole,
+              retiredAt: s.demoClock,
+              updatedAt: s.demoClock,
+            }
+          : t
+      ),
+    }));
+    return { ok: true };
+  },
+
+  createNutritionPlan: (input) => {
+    const state = get();
+    if (state.activeRole !== 'Nutritionist') {
+      return { ok: false, error: 'Only a Nutritionist can create nutrition plans.' };
+    }
+    const ath = state.athletes.find((a) => a.id === input.athleteId);
+    if (!ath) return { ok: false, error: 'Athlete not found.' };
+    const { date: today } = parseClock(state.demoClock);
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    const suggestedDay = suggestDayTypeFromCalendar(ath.id, state.sessions, today);
+    const athleteTargets = state.nutritionTargets
+      .filter((t) => t.athleteId === ath.id)
+      .map((t) => t.id);
+
+    const planId = uid('nutri-plan');
+    let newPlan: NutritionPlan;
+
+    if (input.sourceType === 'Copy' && input.copiedFromPlanId) {
+      const source = state.nutritionPlans.find((p) => p.id === input.copiedFromPlanId);
+      if (!source) return { ok: false, error: 'Source plan not found.' };
+      const sourceAth = state.athletes.find((a) => a.id === source.athleteId);
+      const stripped = clonePlanWithoutPersonalData({
+        sourcePlan: source,
+        sourceAthleteName: sourceAth?.name,
+        targetAthleteId: ath.id,
+        authorId: state.activeUserId,
+        authorName: actor?.name ?? 'Nutritionist',
+        nowClock: state.demoClock,
+        suggestedDayType: suggestedDay,
+      });
+      newPlan = {
+        id: planId,
+        ...stripped,
+        targetIds: athleteTargets,
+      };
+    } else if (input.sourceType === 'Template' && input.sourceTemplateId) {
+      const tpl = state.nutritionTemplates.find(
+        (t) => t.id === input.sourceTemplateId && t.status === 'Approved'
+      );
+      if (!tpl) return { ok: false, error: 'Select an Approved template.' };
+      newPlan = {
+        id: planId,
+        athleteId: ath.id,
+        sourceType: 'Template',
+        sourceTemplateId: tpl.id,
+        goal: '',
+        startDate: today,
+        reviewDate: addDays(today, 21),
+        suggestedDayType: suggestedDay,
+        confirmedDayType: undefined,
+        targetIds: athleteTargets,
+        dayVersions: [
+          {
+            id: uid('dv'),
+            dayType: tpl.dayType,
+            slots: cloneSlotsForDraft(tpl.slots, true),
+          },
+        ],
+        hydrationNotes: '',
+        beforeTrainingNotes: '',
+        duringTrainingNotes: '',
+        afterTrainingNotes: '',
+        competitionNotes: '',
+        instructions: '',
+        version: 1,
+        status: 'Draft',
+        whatChanged: '',
+        createdById: state.activeUserId,
+        createdByName: actor?.name ?? 'Nutritionist',
+        createdAt: state.demoClock,
+        updatedAt: state.demoClock,
+        versions: [],
+      };
+    } else {
+      newPlan = {
+        id: planId,
+        athleteId: ath.id,
+        sourceType: 'Blank',
+        goal: '',
+        startDate: today,
+        reviewDate: addDays(today, 21),
+        suggestedDayType: suggestedDay,
+        confirmedDayType: undefined,
+        targetIds: athleteTargets,
+        dayVersions: [
+          {
+            id: uid('dv'),
+            dayType: suggestedDay,
+            slots: [
+              {
+                id: uid('slot'),
+                slotName: 'Breakfast',
+                timeOffset: '08:00',
+                items: [],
+              },
+            ],
+          },
+        ],
+        hydrationNotes: '',
+        beforeTrainingNotes: '',
+        duringTrainingNotes: '',
+        afterTrainingNotes: '',
+        competitionNotes: '',
+        instructions: '',
+        version: 1,
+        status: 'Draft',
+        whatChanged: '',
+        createdById: state.activeUserId,
+        createdByName: actor?.name ?? 'Nutritionist',
+        createdAt: state.demoClock,
+        updatedAt: state.demoClock,
+        versions: [],
+      };
+    }
+
+    set((s) => ({
+      nutritionPlans: [newPlan, ...s.nutritionPlans],
+    }));
+    return { ok: true, planId };
+  },
+
+  createNewPlanVersionDraft: (planId) => {
+    const state = get();
+    if (state.activeRole !== 'Nutritionist') {
+      return { ok: false, error: 'Only a Nutritionist can revise a plan.' };
+    }
+    const existing = state.nutritionPlans.find((p) => p.id === planId);
+    if (!existing) return { ok: false, error: 'Plan not found.' };
+    const existingDraft = state.nutritionPlans.find(
+      (p) => p.athleteId === existing.athleteId && p.status === 'Draft'
+    );
+    if (existingDraft) {
+      return { ok: true, planId: existingDraft.id };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    const { date: today } = parseClock(state.demoClock);
+    const newId = uid('nutri-plan');
+    const draftCopy: NutritionPlan = {
+      ...existing,
+      id: newId,
+      version: existing.version + 1,
+      status: 'Draft',
+      whatChanged: '',
+      suggestedDayType: suggestDayTypeFromCalendar(existing.athleteId, state.sessions, today),
+      dayVersions: existing.dayVersions.map((dv) => ({
+        ...dv,
+        id: uid('dv'),
+        slots: cloneSlotsForDraft(dv.slots, true),
+      })),
+      createdById: state.activeUserId,
+      createdByName: actor?.name ?? 'Nutritionist',
+      createdAt: state.demoClock,
+      updatedAt: state.demoClock,
+      publishedById: undefined,
+      publishedByName: undefined,
+      publishedAt: undefined,
+      endedById: undefined,
+      endedByName: undefined,
+      endedAt: undefined,
+      endReason: undefined,
+    };
+    set((s) => ({
+      nutritionPlans: [draftCopy, ...s.nutritionPlans],
+    }));
+    return { ok: true, planId: newId };
+  },
+
+  saveNutritionPlanDraft: (planId, patch) => {
+    const state = get();
+    if (state.activeRole !== 'Nutritionist') {
+      return { ok: false, error: 'Only a Nutritionist can edit plans.' };
+    }
+    const existing = state.nutritionPlans.find((p) => p.id === planId);
+    if (!existing) return { ok: false, error: 'Plan not found.' };
+    if (existing.status !== 'Draft') {
+      return { ok: false, error: 'Only Draft plans can be edited directly. Create a new version to revise.' };
+    }
+    set((s) => ({
+      nutritionPlans: s.nutritionPlans.map((p) =>
+        p.id === planId ? { ...p, ...patch, updatedAt: s.demoClock } : p
+      ),
+    }));
+    return { ok: true };
+  },
+
+  confirmPlanDayType: (planId, dayType) => {
+    const state = get();
+    if (state.activeRole !== 'Nutritionist') {
+      return { ok: false, error: 'Only a Nutritionist can confirm day type.' };
+    }
+    const existing = state.nutritionPlans.find((p) => p.id === planId);
+    if (!existing) return { ok: false, error: 'Plan not found.' };
+    set((s) => ({
+      nutritionPlans: s.nutritionPlans.map((p) =>
+        p.id === planId
+          ? { ...p, confirmedDayType: dayType, updatedAt: s.demoClock }
+          : p
+      ),
+    }));
+    return { ok: true };
+  },
+
+  publishNutritionPlan: (planId, whatChanged) => {
+    const state = get();
+    if (state.activeRole !== 'Nutritionist') {
+      return { ok: false, error: 'Only a Nutritionist can publish plans.' };
+    }
+    const plan = state.nutritionPlans.find((p) => p.id === planId);
+    if (!plan) return { ok: false, error: 'Plan not found.' };
+    if (plan.status !== 'Draft') {
+      return { ok: false, error: 'Only Draft plans can be published.' };
+    }
+    const athlete = state.athletes.find((a) => a.id === plan.athleteId);
+    if (!athlete) return { ok: false, error: 'Athlete not found.' };
+
+    const { date: today } = parseClock(state.demoClock);
+    const consentState = getAthleteConsentStatus(athlete, state.nutritionConsents, today);
+    const starterForm = state.nutritionStarterForms[athlete.id];
+    const athleteTargets = state.nutritionTargets.filter((t) => t.athleteId === athlete.id);
+
+    const checkResult = evaluatePlanPublishChecks({
+      plan,
+      starterForm,
+      athleteTargets,
+      athlete,
+      today,
+      consentState,
+    });
+
+    if (!checkResult.allPassed) {
+      return {
+        ok: false,
+        error: checkResult.firstBlockingReason ?? 'Complete all Check before publishing items.',
+      };
+    }
+
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    const linkedTargets = athleteTargets.filter((t) => plan.targetIds.includes(t.id));
+    const snapshotTargets = (linkedTargets.length > 0 ? linkedTargets : athleteTargets).map((t) => ({
+      id: t.id,
+      name: t.name === 'Other' && t.customName ? t.customName : t.name,
+      valueOrRange: t.valueOrRange,
+      unit: t.unit,
+      reason: t.reason,
+    }));
+
+    const changeNote =
+      whatChanged.trim() || plan.whatChanged.trim() || `Published plan v${plan.version}.`;
+
+    const snapshot = {
+      version: plan.version,
+      publishedAt: state.demoClock,
+      publishedById: state.activeUserId,
+      publishedByName: actor?.name ?? 'Nutritionist',
+      whatChanged: changeNote,
+      goal: plan.goal,
+      startDate: plan.startDate,
+      reviewDate: plan.reviewDate,
+      confirmedDayType: plan.confirmedDayType,
+      targetSnapshots: snapshotTargets,
+      dayVersions: plan.dayVersions,
+      hydrationNotes: plan.hydrationNotes,
+      beforeTrainingNotes: plan.beforeTrainingNotes,
+      duringTrainingNotes: plan.duringTrainingNotes,
+      afterTrainingNotes: plan.afterTrainingNotes,
+      competitionNotes: plan.competitionNotes,
+      instructions: plan.instructions,
+    };
+
+    const accessEntry: NutritionAccessLogEntry = {
+      id: uid('nutri-log'),
+      actorId: state.activeUserId,
+      actorName: actor?.name ?? 'Nutritionist',
+      actorRole: 'Nutritionist',
+      athleteId: athlete.id,
+      action: `Published nutrition plan v${plan.version}`,
+      timestamp: state.demoClock,
+    };
+
+    set((s) => {
+      const athleteUser = s.users.find((u) => u.athleteId === athlete.id);
+      const planNotif: AppNotification[] = athleteUser
+        ? [
+            {
+              id: uid('notif'),
+              targetUserId: athleteUser.id,
+              targetRole: 'Athlete',
+              message: 'Your plan was updated',
+              createdAt: s.demoClock,
+              read: false,
+              linkView: 'my-nutrition',
+            },
+          ]
+        : [];
+      return {
+        nutritionPlans: s.nutritionPlans.map((p) => {
+          if (p.id === planId) {
+            return {
+              ...p,
+              status: 'Published',
+              whatChanged: changeNote,
+              publishedById: s.activeUserId,
+              publishedByName: actor?.name ?? 'Nutritionist',
+              publishedAt: s.demoClock,
+              updatedAt: s.demoClock,
+              versions: [...p.versions, snapshot],
+            };
+          }
+          // Supersede earlier Published plan for the same athlete
+          if (p.athleteId === athlete.id && p.status === 'Published') {
+            return {
+              ...p,
+              status: 'Ended',
+              endedById: s.activeUserId,
+              endedByName: actor?.name ?? 'Nutritionist',
+              endedAt: s.demoClock,
+              endReason: `Superseded by v${plan.version}`,
+            };
+          }
+          return p;
+        }),
+        nutritionAccessLog: [accessEntry, ...s.nutritionAccessLog].slice(0, 200),
+        notifications:
+          planNotif.length > 0 ? [...planNotif, ...s.notifications] : s.notifications,
+      };
+    });
+    return { ok: true };
+  },
+
+  endNutritionPlan: (planId, reason) => {
+    const state = get();
+    if (state.activeRole !== 'Nutritionist') {
+      return { ok: false, error: 'Only a Nutritionist can end a plan.' };
+    }
+    if (!reason.trim()) {
+      return { ok: false, error: 'Enter a short reason to end the plan.' };
+    }
+    const existing = state.nutritionPlans.find((p) => p.id === planId);
+    if (!existing) return { ok: false, error: 'Plan not found.' };
+    if (existing.status === 'Ended') {
+      return { ok: false, error: 'Plan is already ended.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    const accessEntry: NutritionAccessLogEntry = {
+      id: uid('nutri-log'),
+      actorId: state.activeUserId,
+      actorName: actor?.name ?? 'Nutritionist',
+      actorRole: 'Nutritionist',
+      athleteId: existing.athleteId,
+      action: `Ended nutrition plan v${existing.version}`,
+      timestamp: state.demoClock,
+    };
+    set((s) => ({
+      nutritionPlans: s.nutritionPlans.map((p) =>
+        p.id === planId
+          ? {
+              ...p,
+              status: 'Ended',
+              endedById: s.activeUserId,
+              endedByName: actor?.name ?? 'Nutritionist',
+              endedAt: s.demoClock,
+              endReason: reason.trim(),
+              updatedAt: s.demoClock,
+            }
+          : p
+      ),
+      nutritionAccessLog: [accessEntry, ...s.nutritionAccessLog].slice(0, 200),
+    }));
+    return { ok: true };
+  },
+
+  // ============================================================================
+  // NUTRITION STAGE 3 ACTIONS
+  // ============================================================================
+
+  updateNutritionAdminSettings: (patch) => {
+    const state = get();
+    if (state.activeRole !== 'Admin') {
+      return { ok: false, error: 'Only Admin can update nutrition settings.' };
+    }
+    const nextHours =
+      patch.lateMealEntryHours !== undefined
+        ? Math.max(0, Math.min(168, Math.round(patch.lateMealEntryHours)))
+        : state.nutritionAdminSettings.lateMealEntryHours;
+    const nextLimit =
+      patch.defaultCoverageLimitPct !== undefined
+        ? Math.max(0, Math.min(100, Math.round(patch.defaultCoverageLimitPct)))
+        : state.nutritionAdminSettings.defaultCoverageLimitPct;
+    const nextCoachView = patch.coachView ?? state.nutritionAdminSettings.coachView;
+
+    set({
+      nutritionAdminSettings: {
+        coachView: nextCoachView,
+        lateMealEntryHours: nextHours,
+        defaultCoverageLimitPct: nextLimit,
+      },
+    });
+    return { ok: true };
+  },
+
+  logAthleteMealCheck: (input) => {
+    const state = get();
+    if (state.activeRole !== 'Athlete') {
+      return { ok: false, error: 'Only the athlete can check off meals here.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    if (actor?.athleteId !== input.athleteId) {
+      return { ok: false, error: 'You can only check off your own meals.' };
+    }
+    const { date: today } = parseClock(state.demoClock);
+    if (
+      !isWithinLateEntryWindow(
+        input.scheduledDate,
+        today,
+        state.nutritionAdminSettings.lateMealEntryHours
+      )
+    ) {
+      return {
+        ok: false,
+        error: `Meal logging is only open for the previous ${state.nutritionAdminSettings.lateMealEntryHours} hours.`,
+      };
+    }
+
+    const plan = state.nutritionPlans.find((p) => p.id === input.planId);
+    if (!plan) return { ok: false, error: 'Plan not found.' };
+    const slot = getSlotsForDayType(plan, input.dayType).find((s) => s.id === input.slotId);
+    if (slot && isSlotAllDoNotFollow(slot)) {
+      return { ok: false, error: 'Your nutritionist is updating this meal.' };
+    }
+
+    set((s) => {
+      const existingIdx = s.nutritionMealLogs.findIndex(
+        (l) =>
+          l.athleteId === input.athleteId &&
+          l.scheduledDate === input.scheduledDate &&
+          (l.slotId === input.slotId || l.slotName === input.slotName)
+      );
+      const nextEntry: NutritionMealLogEntry = {
+        id: existingIdx >= 0 ? s.nutritionMealLogs[existingIdx].id : uid('nutri-ml'),
+        athleteId: input.athleteId,
+        planId: input.planId,
+        planVersion: plan.version,
+        dayType: input.dayType,
+        slotId: input.slotId,
+        slotName: input.slotName,
+        scheduledDate: input.scheduledDate,
+        status: input.status,
+        loggedAt: s.demoClock,
+        viaAteAsPlanned: false,
+      };
+      if (existingIdx >= 0) {
+        const next = [...s.nutritionMealLogs];
+        next[existingIdx] = nextEntry;
+        return { nutritionMealLogs: next };
+      }
+      return { nutritionMealLogs: [...s.nutritionMealLogs, nextEntry] };
+    });
+    return { ok: true };
+  },
+
+  ateAsPlannedToday: (athleteId) => {
+    const state = get();
+    if (state.activeRole !== 'Athlete') {
+      return { ok: false, error: 'Only the athlete can log today’s meals.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    if (actor?.athleteId !== athleteId) {
+      return { ok: false, error: 'You can only check off your own meals.' };
+    }
+    const plan = getPublishedPlanForAthlete(athleteId, state.nutritionPlans);
+    if (!plan) return { ok: false, error: 'Plan being prepared.' };
+
+    const { date: today } = parseClock(state.demoClock);
+    const dayType =
+      plan.confirmedDayType ??
+      plan.suggestedDayType ??
+      suggestDayTypeFromCalendar(athleteId, state.sessions, today);
+    const activeSlots = getSlotsForDayType(plan, dayType).filter(
+      (s) => !isSlotAllDoNotFollow(s)
+    );
+    if (activeSlots.length === 0) {
+      return { ok: false, error: 'No active meals on today’s plan.' };
+    }
+
+    const previousSnapshot = state.nutritionMealLogs.filter(
+      (l) => l.athleteId === athleteId && l.scheduledDate === today
+    );
+
+    const addedOrUpdatedIds: string[] = [];
+    set((s) => {
+      const remaining = s.nutritionMealLogs.filter(
+        (l) => !(l.athleteId === athleteId && l.scheduledDate === today)
+      );
+      const created: NutritionMealLogEntry[] = activeSlots.map((slot) => {
+        const id = uid('nutri-ml');
+        addedOrUpdatedIds.push(id);
+        return {
+          id,
+          athleteId,
+          planId: plan.id,
+          planVersion: plan.version,
+          dayType,
+          slotId: slot.id,
+          slotName: slot.slotName,
+          scheduledDate: today,
+          status: 'Had it',
+          loggedAt: s.demoClock,
+          viaAteAsPlanned: true,
+        };
+      });
+      return { nutritionMealLogs: [...remaining, ...created] };
+    });
+
+    return { ok: true, addedOrUpdatedIds, previousSnapshot };
+  },
+
+  undoAteAsPlanned: (previousSnapshot) =>
+    set((s) => {
+      const actor = s.users.find((u) => u.id === s.activeUserId);
+      const athleteId = actor?.athleteId;
+      if (!athleteId) return s;
+      const { date: today } = parseClock(s.demoClock);
+      const remaining = s.nutritionMealLogs.filter(
+        (l) => !(l.athleteId === athleteId && l.scheduledDate === today)
+      );
+      return {
+        nutritionMealLogs: [...remaining, ...previousSnapshot],
+      };
+    }),
+
+  acknowledgePlanInstruction: (athleteId, planId, version, instructionKey) => {
+    const state = get();
+    if (state.activeRole !== 'Athlete') {
+      return { ok: false, error: 'Only the athlete can acknowledge instructions.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    if (actor?.athleteId !== athleteId) {
+      return { ok: false, error: 'You can only acknowledge your own instructions.' };
+    }
+    const already = state.nutritionInstructionAcks.some(
+      (a) =>
+        a.athleteId === athleteId &&
+        a.planId === planId &&
+        a.version === version &&
+        a.instructionKey === instructionKey
+    );
+    if (already) return { ok: true };
+    set((s) => ({
+      nutritionInstructionAcks: [
+        ...s.nutritionInstructionAcks,
+        {
+          athleteId,
+          planId,
+          version,
+          instructionKey,
+          ackedAt: s.demoClock,
+        },
+      ],
+    }));
+    return { ok: true };
+  },
+
+  createNutritionActionCard: (input) => {
+    const state = get();
+    if (state.activeRole !== 'Nutritionist') {
+      return { ok: false, error: 'Only a Nutritionist can create action cards.' };
+    }
+    const trimmedTitle = input.title.trim();
+    if (!trimmedTitle) {
+      return { ok: false, error: 'Enter a short action card title.' };
+    }
+    if (containsSensitiveNutritionTerms(trimmedTitle)) {
+      return {
+        ok: false,
+        error: 'Action cards must not include allergy, medical, or weight details.',
+      };
+    }
+    if (!input.validFrom || !input.validTo || input.validTo < input.validFrom) {
+      return { ok: false, error: 'Select valid from and to dates.' };
+    }
+    if (input.targetType === 'Athlete' && !input.athleteId) {
+      return { ok: false, error: 'Select an athlete.' };
+    }
+    if (input.targetType === 'Roster' && !input.rosterId) {
+      return { ok: false, error: 'Select a roster.' };
+    }
+
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    const cardId = uid('nutri-card');
+    const card: NutritionActionCard = {
+      id: cardId,
+      title: trimmedTitle,
+      targetType: input.targetType,
+      athleteId: input.targetType === 'Athlete' ? input.athleteId : undefined,
+      rosterId: input.targetType === 'Roster' ? input.rosterId : undefined,
+      validFrom: input.validFrom,
+      validTo: input.validTo,
+      createdById: state.activeUserId,
+      createdByName: actor?.name ?? 'Nutritionist',
+      createdAt: state.demoClock,
+    };
+
+    // Build strictly neutral notifications for affected athletes and coach(es)
+    const { date: today } = parseClock(state.demoClock);
+    const affectedAthletes =
+      input.targetType === 'Athlete'
+        ? state.athletes.filter((a) => a.id === input.athleteId)
+        : state.athletes.filter(
+            (a) =>
+              a.status !== 'Deactivated' &&
+              (a.rosterId === input.rosterId ||
+                state.rosters
+                  .find((r) => r.id === input.rosterId)
+                  ?.athleteIds.includes(a.id))
+          );
+
+    const newNotifs: AppNotification[] = [];
+    for (const ath of affectedAthletes) {
+      const athUser = state.users.find((u) => u.athleteId === ath.id);
+      if (athUser) {
+        newNotifs.push({
+          id: uid('notif'),
+          targetUserId: athUser.id,
+          targetRole: 'Athlete',
+          message: 'Action card from the nutritionist',
+          createdAt: state.demoClock,
+          read: false,
+          linkView: 'my-nutrition',
+        });
+      }
+    }
+
+    if (state.nutritionAdminSettings.coachView !== 'Off') {
+      const targetRosterIds = new Set<string>(
+        input.targetType === 'Roster' && input.rosterId
+          ? [input.rosterId]
+          : affectedAthletes.map((a) => a.rosterId)
+      );
+      const notifiedCoachIds = new Set<string>();
+      for (const r of state.rosters) {
+        if (!targetRosterIds.has(r.id)) continue;
+        for (const cid of r.coachIds) {
+          if (notifiedCoachIds.has(cid)) continue;
+          // Only notify coach if at least one consented non-hidden assigned athlete is in the target
+          const hasVisible = affectedAthletes.some((ath) => {
+            if (ath.rosterId !== r.id && !r.athleteIds.includes(ath.id)) return false;
+            if (state.nutritionCoachHides[ath.id]?.hidden) return false;
+            const hasAssign =
+              getActiveAssignmentsForAthlete(ath, state.nutritionAssignments, state.rosters, today)
+                .length > 0;
+            const consent = getAthleteConsentStatus(ath, state.nutritionConsents, today);
+            return hasAssign && consent.hasActiveConsent;
+          });
+          if (hasVisible) {
+            notifiedCoachIds.add(cid);
+            newNotifs.push({
+              id: uid('notif'),
+              targetUserId: cid,
+              targetRole: 'Coach',
+              message: 'Action card from the nutritionist',
+              createdAt: state.demoClock,
+              read: false,
+              linkView: 'dashboard',
+            });
+          }
+        }
+      }
+    }
+
+    set((s) => ({
+      nutritionActionCards: [card, ...s.nutritionActionCards],
+      notifications:
+        newNotifs.length > 0 ? [...newNotifs, ...s.notifications] : s.notifications,
+    }));
+    return { ok: true, cardId };
+  },
+
+  markActionCardDone: (cardId) => {
+    const state = get();
+    if (state.activeRole !== 'Coach') {
+      return { ok: false, error: 'Only a Coach can mark an action card done.' };
+    }
+    const card = state.nutritionActionCards.find((c) => c.id === cardId);
+    if (!card) return { ok: false, error: 'Action card not found.' };
+    if (state.nutritionAdminSettings.coachView === 'Off') {
+      return { ok: false, error: 'Not available.' };
+    }
+
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    set((s) => ({
+      nutritionActionCards: s.nutritionActionCards.map((c) =>
+        c.id === cardId
+          ? {
+              ...c,
+              doneByCoachId: s.activeUserId,
+              doneByCoachName: actor?.name ?? 'Coach',
+              doneAt: s.demoClock,
+            }
+          : c
+      ),
+    }));
+    return { ok: true };
+  },
+
+  setAthleteNeedsReminder: (athleteId, needsReminder) => {
+    const state = get();
+    if (state.activeRole !== 'Nutritionist') {
+      return { ok: false, error: 'Only a Nutritionist can set Needs a reminder.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    set((s) => ({
+      nutritionFollowUps: {
+        ...s.nutritionFollowUps,
+        [athleteId]: {
+          ...s.nutritionFollowUps[athleteId],
+          athleteId,
+          needsReminder,
+          updatedByName: actor?.name ?? 'Nutritionist',
+          updatedAt: s.demoClock,
+        },
+      },
+    }));
+    return { ok: true };
+  },
+
+  setAthleteCoverageLimit: (athleteId, coverageLimitPct) => {
+    const state = get();
+    if (state.activeRole !== 'Nutritionist') {
+      return { ok: false, error: 'Only a Nutritionist can set coverage limits.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    set((s) => ({
+      nutritionFollowUps: {
+        ...s.nutritionFollowUps,
+        [athleteId]: {
+          ...s.nutritionFollowUps[athleteId],
+          athleteId,
+          needsReminder: s.nutritionFollowUps[athleteId]?.needsReminder ?? false,
+          coverageLimitPct:
+            coverageLimitPct === undefined
+              ? undefined
+              : Math.max(0, Math.min(100, Math.round(coverageLimitPct))),
+          updatedByName: actor?.name ?? 'Nutritionist',
+          updatedAt: s.demoClock,
+        },
+      },
+    }));
+    return { ok: true };
+  },
+
+  setAthleteHiddenFromCoach: (athleteId, hidden, reason) => {
+    const state = get();
+    if (state.activeRole !== 'Nutritionist') {
+      return { ok: false, error: 'Only a Nutritionist can change coach visibility.' };
+    }
+    if (hidden && !reason.trim()) {
+      return { ok: false, error: 'Enter a private reason for hiding from coach.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    set((s) => ({
+      nutritionCoachHides: {
+        ...s.nutritionCoachHides,
+        [athleteId]: {
+          athleteId,
+          hidden,
+          reason: hidden ? reason.trim() : '',
+          updatedById: s.activeUserId,
+          updatedByName: actor?.name ?? 'Nutritionist',
+          updatedAt: s.demoClock,
+        },
+      },
+    }));
+    return { ok: true };
+  },
+
+  coachAskNutritionistToReview: (athleteId) => {
+    const state = get();
+    if (state.activeRole !== 'Coach') {
+      return { ok: false, error: 'Only a Coach can send a review item.' };
+    }
+    if (state.nutritionAdminSettings.coachView === 'Off') {
+      return { ok: false, error: 'Coach view is off.' };
+    }
+    const athlete = state.athletes.find((a) => a.id === athleteId);
+    if (!athlete || !canCoachSeeAthleteForRequest(athlete, state.activeUserId, state.rosters)) {
+      return { ok: false, error: 'You can only ask about athletes on your roster.' };
+    }
+    const existingOpen = state.nutritionCoachReviewRequests.find(
+      (r) => r.athleteId === athleteId && r.status === 'Waiting'
+    );
+    if (existingOpen) {
+      return { ok: false, error: 'A review request is already waiting.' };
+    }
+
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    const { date: today } = parseClock(state.demoClock);
+    const activeAssign = getActiveAssignmentsForAthlete(
+      athlete,
+      state.nutritionAssignments,
+      state.rosters,
+      today
+    )[0];
+
+    const req: NutritionCoachReviewRequest = {
+      id: uid('nutri-crev'),
+      athleteId,
+      coachId: state.activeUserId,
+      coachName: actor?.name ?? 'Coach',
+      createdAt: state.demoClock,
+      status: 'Waiting',
+    };
+
+    const accessEntry: NutritionAccessLogEntry = {
+      id: uid('nutri-log'),
+      actorId: state.activeUserId,
+      actorName: actor?.name ?? 'Coach',
+      actorRole: 'Coach',
+      athleteId,
+      action: 'Asked nutritionist to review',
+      timestamp: state.demoClock,
+    };
+
+    const notif: AppNotification[] = activeAssign
+      ? [
+          {
+            id: uid('notif'),
+            targetUserId: activeAssign.nutritionistId,
+            targetRole: 'Nutritionist',
+            message: 'Coach asked for a nutrition review',
+            createdAt: state.demoClock,
+            read: false,
+            linkView: 'nutrition-queue',
+          },
+        ]
+      : [];
+
+    set((s) => ({
+      nutritionCoachReviewRequests: [req, ...s.nutritionCoachReviewRequests],
+      nutritionAccessLog: [accessEntry, ...s.nutritionAccessLog].slice(0, 200),
+      notifications: notif.length > 0 ? [...notif, ...s.notifications] : s.notifications,
+    }));
+    return { ok: true };
+  },
+
+  markCoachReviewRequestReviewed: (requestId) => {
+    const state = get();
+    if (state.activeRole !== 'Nutritionist') {
+      return { ok: false, error: 'Only a Nutritionist can mark this reviewed.' };
+    }
+    const actor = state.users.find((u) => u.id === state.activeUserId);
+    set((s) => ({
+      nutritionCoachReviewRequests: s.nutritionCoachReviewRequests.map((r) =>
+        r.id === requestId
+          ? {
+              ...r,
+              status: 'Reviewed',
+              reviewedByName: actor?.name ?? 'Nutritionist',
+              reviewedAt: s.demoClock,
+            }
+          : r
+      ),
+    }));
+    return { ok: true };
+  },
 }));
+

@@ -203,7 +203,7 @@ export function RankingsPage() {
     <div className="space-y-4">
       <PageHeader
         title="Rankings"
-        subtitle="Session-only competition rankings across the centre, sport, roster, or age group (last 12 months, Demo data)."
+        subtitle="Session-only competition rankings across the centre, sport, roster, or age group (last 12 months)."
         backLabel={libraryReturnTarget?.label ?? 'Library Overview'}
         onBack={() => {
           if (libraryReturnTarget) {
@@ -215,7 +215,6 @@ export function RankingsPage() {
         actions={
           <div className="flex items-center gap-2">
             <WhatsThisPopover term="overall-ranking" inlineLabel="How rankings work" />
-            <StatusChip label="Demo data" tone="neutral" />
           </div>
         }
       />

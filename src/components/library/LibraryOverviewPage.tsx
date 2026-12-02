@@ -178,7 +178,7 @@ export function LibraryOverviewPage() {
     <div className="space-y-6">
       <PageHeader
         title="Sports Science Library"
-        subtitle="Set up tests, batteries, benchmarks, testing rounds, and test results (Demo data)."
+        subtitle="Set up tests, batteries, benchmarks, testing rounds, and test results."
         backLabel={libraryReturnTarget?.label}
         onBack={
           libraryReturnTarget
@@ -268,7 +268,7 @@ export function LibraryOverviewPage() {
             {approvedBenchmarksCount}
           </div>
           <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-            {libraryBenchmarks.filter((b) => b.state === 'In review').length} in review · Demo data
+            {libraryBenchmarks.filter((b) => b.state === 'In review').length} in review
           </div>
         </button>
 

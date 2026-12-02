@@ -83,12 +83,12 @@ export function TestBuilderPage({
     createNewTestVersion,
   } = useAmsStore();
 
-  const existing = editingId ? libraryTests.find((t) => t.id === editingId) : undefined;
+  const [draftId, setDraftId] = useState<string | undefined>(editingId);
+  const activeTestId = draftId ?? editingId;
+  const existing = activeTestId ? libraryTests.find((t) => t.id === activeTestId) : undefined;
   const isAlreadyValidatedOrReady =
     existing && (existing.state === 'Validated' || existing.state === 'Ready');
   const hasResults = Boolean(existing?.hasResults);
-
-  const [draftId, setDraftId] = useState<string | undefined>(editingId);
   const [step, setStep] = useState<number>(initialStep ?? existing?.draftStep ?? 1);
 
   // Track which fields the user explicitly touched so "Default" auto-fill never overwrites typed fields
@@ -1531,6 +1531,8 @@ export function TestBuilderPage({
             showErrorToast(res.error ?? 'Could not create new version');
             return;
           }
+          const created = useAmsStore.getState().libraryTests.find((t) => t.id === res.testId);
+          if (created) setName(created.name);
           showActionToast('New version created as Draft');
           setDraftId(res.testId);
           setStep(2);

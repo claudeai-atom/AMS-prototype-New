@@ -11,7 +11,6 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import {
-  DEMO_THRESHOLDS,
   getCaseDisplayStage,
   getInactionAlerts,
   hasCaseOwner,
@@ -912,7 +911,7 @@ export function TodayRail() {
             </div>
             <div className="flex justify-between">
               <span className="text-slate-600 dark:text-slate-400">
-                Inaction &gt;24h ({DEMO_THRESHOLDS.label})
+                Inaction &gt;24h
               </span>
               <span className="font-mono font-semibold text-amber-700 dark:text-amber-400">
                 {inaction24hCases.length}

@@ -1,5 +1,6 @@
 import {
   Activity,
+  Apple,
   BarChart3,
   Bell,
   BookOpen,
@@ -7,6 +8,7 @@ import {
   Calendar,
   ChevronDown,
   ChevronRight,
+  ClipboardList,
   Clock,
   FileHeart,
   FolderKanban,
@@ -16,6 +18,7 @@ import {
   Inbox,
   LayoutDashboard,
   Moon,
+  MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
   RotateCcw,
@@ -28,7 +31,7 @@ import {
   UserRound,
   Users,
 } from 'lucide-react';
-import { type ReactNode, useEffect, useState } from 'react';
+import { Component, type ErrorInfo, type ReactNode, useEffect, useState } from 'react';
 import { canManageLibrarySettings, canViewLibrary } from '../../lib/libraryRules';
 import { showActionToast } from '../../lib/toast';
 import { cn, parseClock } from '../../lib/utils';
@@ -55,6 +58,7 @@ const NAV_BY_ROLE: Record<Role, NavItem[]> = {
     { id: 'programmes', label: 'Programmes', shortLabel: 'Programmes', icon: FolderKanban },
     { id: 'rosters', label: 'Rosters', shortLabel: 'Rosters', icon: Users },
     { id: 'venues', label: 'Venues', shortLabel: 'Venues', icon: Building2 },
+    { id: 'nutrition-admin', label: 'Nutrition', shortLabel: 'Nutrition', icon: Apple },
   ],
   Coach: [
     { id: 'calendar', label: 'Calendar', shortLabel: 'Calendar', icon: Calendar },
@@ -87,6 +91,7 @@ const NAV_BY_ROLE: Record<Role, NavItem[]> = {
     { id: 'my-status', label: 'My Status', shortLabel: 'Status', icon: UserCheck },
     { id: 'my-results', label: 'My Results', shortLabel: 'Results', icon: BarChart3 },
     { id: 'my-rosters', label: 'My Rosters', shortLabel: 'Rosters', icon: Trophy },
+    { id: 'my-nutrition', label: 'Nutrition', shortLabel: 'Nutrition', icon: Apple },
   ],
   Medic: [
     { id: 'calendar', label: 'Calendar', shortLabel: 'Calendar', icon: Calendar },
@@ -127,6 +132,8 @@ const NAV_BY_ROLE: Record<Role, NavItem[]> = {
     { id: 'calendar', label: 'Calendar', shortLabel: 'Calendar', icon: Calendar },
     { id: 'athletes', label: 'Athletes', shortLabel: 'Athletes', icon: UserRound },
     { id: 'programmes', label: 'Programmes', shortLabel: 'Programmes', icon: FolderKanban },
+    { id: 'nutrition-queue', label: 'Nutrition queue', shortLabel: 'Queue', icon: ClipboardList },
+    { id: 'nutrition', label: 'Nutrition', shortLabel: 'Nutrition', icon: Apple },
   ],
 };
 
@@ -158,14 +165,94 @@ const NAV_TITLES: Record<NavSection, string> = {
   'my-tests': 'My Tests',
   'my-results': 'My Results',
   'my-rosters': 'My Rosters',
+  'nutrition-admin': 'Nutrition',
+  'nutrition-queue': 'Nutrition queue',
+  nutrition: 'Nutrition',
+  'my-nutrition': 'Nutrition',
   'access-denied': 'Access Denied',
 };
+
+interface PageErrorBoundaryProps {
+  children: ReactNode;
+  resetKey: string;
+  onBack: () => void;
+}
+
+interface PageErrorBoundaryState {
+  hasError: boolean;
+  errorMessage: string;
+}
+
+class PageErrorBoundary extends Component<PageErrorBoundaryProps, PageErrorBoundaryState> {
+  state: PageErrorBoundaryState = {
+    hasError: false,
+    errorMessage: '',
+  };
+
+  static getDerivedStateFromError(error: Error): PageErrorBoundaryState {
+    return {
+      hasError: true,
+      errorMessage: error?.message || 'An unexpected error occurred while rendering this page.',
+    };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('PageErrorBoundary caught an error:', error, info);
+  }
+
+  componentDidUpdate(prevProps: PageErrorBoundaryProps) {
+    if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ hasError: false, errorMessage: '' });
+    }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div
+          role="alert"
+          className="mx-auto max-w-xl rounded-xl border border-rose-200 bg-white p-6 shadow-xs space-y-4 dark:border-rose-900 dark:bg-slate-900"
+        >
+          <div className="flex items-start gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-rose-50 text-rose-600 dark:bg-rose-950/60 dark:text-rose-400">
+              <ShieldAlert className="h-5 w-5" />
+            </div>
+            <div className="min-w-0 space-y-1">
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                Something went wrong
+              </h2>
+              <p className="text-xs text-slate-600 dark:text-slate-300 break-words">
+                {this.state.errorMessage}
+              </p>
+            </div>
+          </div>
+          <div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                this.setState({ hasError: false, errorMessage: '' });
+                this.props.onBack();
+              }}
+            >
+              Back
+            </Button>
+          </div>
+        </div>
+      );
+    }
+
+    return this.props.children;
+  }
+}
 
 export function AppShell({ children }: { children: ReactNode }) {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [libraryOpen, setLibraryOpen] = useState(true);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
 
   const {
     users,
@@ -176,7 +263,10 @@ export function AppShell({ children }: { children: ReactNode }) {
     darkMode,
     notifications,
     simulatedViewState,
+    libraryBuilderContext,
+    libraryReturnTarget,
     setNav,
+    setLibraryBuilderContext,
     openLibrarySection,
     switchPersona,
     switchRole,
@@ -279,7 +369,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 Apex HPC
               </div>
               <div className="text-[11px] text-slate-500 truncate dark:text-slate-400">
-                Prototype · Demo data
+                High Performance Centre
               </div>
             </div>
           )}
@@ -381,7 +471,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         {!sidebarCollapsed && (
           <div className="border-t border-slate-200 p-3 text-[11px] text-slate-500 dark:border-slate-800 dark:text-slate-400 space-y-1">
             <div className="flex items-center justify-between">
-              <span>Demo clock</span>
+              <span>System clock</span>
               <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
                 {clockDate} {clockTime}
               </span>
@@ -502,28 +592,28 @@ export function AppShell({ children }: { children: ReactNode }) {
               </PopoverContent>
             </Popover>
 
-            {/* Demo Menu (small, clearly "Demo only") */}
+            {/* Workspace Controls Menu */}
             <Popover>
               <PopoverTrigger asChild>
                 <button className="flex h-9 items-center gap-1.5 rounded-lg border border-dashed border-indigo-300 bg-indigo-50/60 px-2.5 text-xs font-medium text-indigo-700 hover:bg-indigo-100/70 dark:border-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300 dark:hover:bg-indigo-950/70 whitespace-nowrap shrink-0 cursor-pointer">
                   <SlidersHorizontal className="h-3.5 w-3.5" />
-                  <span>Demo only</span>
+                  <span>Controls</span>
                 </button>
               </PopoverTrigger>
               <PopoverContent align="end" className="w-80 space-y-3.5 p-4">
                 <div className="flex items-center justify-between border-b border-slate-200 pb-2 dark:border-slate-800">
                   <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                    Demo Controls · Prototype
+                    Workspace Controls
                   </span>
                   <button
                     onClick={() => {
                       resetDemoData();
-                      showActionToast('Demo data reset to initial seed', false);
+                      showActionToast('Workspace data reset to initial state', false);
                     }}
                     className="inline-flex items-center gap-1 text-[11px] font-medium text-rose-600 hover:underline dark:text-rose-400 cursor-pointer"
                   >
                     <RotateCcw className="h-3 w-3" />
-                    Reset demo data
+                    Reset data
                   </button>
                 </div>
 
@@ -545,11 +635,11 @@ export function AppShell({ children }: { children: ReactNode }) {
                   </select>
                 </div>
 
-                {/* Demo Clock */}
+                {/* System Clock */}
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
                     <label className="text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1">
-                      <Clock className="h-3 w-3" /> Demo Clock
+                      <Clock className="h-3 w-3" /> System Clock
                     </label>
                     <span className="font-mono text-[11px] tabular-nums text-slate-600 dark:text-slate-300">
                       {clockDate} {clockTime}
@@ -587,10 +677,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                   </div>
                 </div>
 
-                {/* Simulate Events */}
+                {/* Trigger Events */}
                 <div className="space-y-1.5">
                   <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                    Simulate Event
+                    Quick Trigger
                   </div>
                   <div className="grid grid-cols-1 gap-1.5">
                     <Button
@@ -629,12 +719,12 @@ export function AppShell({ children }: { children: ReactNode }) {
                         );
                       }}
                     >
-                      Simulate failed result save
+                      Test failed result save
                     </Button>
                   </div>
                 </div>
 
-                {/* UI State Simulator (loading / error / access denied) */}
+                {/* UI State Check (loading / error / access denied) */}
                 <div className="space-y-1.5 border-t border-slate-200 pt-2.5 dark:border-slate-800">
                   <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                     State & Permission Check
@@ -707,8 +797,6 @@ export function AppShell({ children }: { children: ReactNode }) {
             </span>
           </div>
           <div className="flex items-center gap-3 text-[11px] font-mono tabular-nums">
-            <span>Prototype · Demo data</span>
-            <span aria-hidden="true">·</span>
             <span>
               {clockDate} {clockTime}
             </span>
@@ -717,18 +805,30 @@ export function AppShell({ children }: { children: ReactNode }) {
 
         {/* Viewport Content */}
         <main className="flex-1 p-4 lg:p-6 max-w-[1600px] w-full mx-auto">
-          {children}
+          <PageErrorBoundary
+            resetKey={`${activeNav}:${libraryBuilderContext.mode}:${libraryBuilderContext.editingId ?? ''}`}
+            onBack={() => {
+              if (libraryBuilderContext.mode !== 'none') {
+                setLibraryBuilderContext({ mode: 'none' });
+              } else if (libraryReturnTarget) {
+                setNav(libraryReturnTarget.nav);
+              } else if (activeNav.startsWith('library-') && activeNav !== 'library-overview') {
+                openLibrarySection('library-overview');
+              } else {
+                setNav('calendar');
+              }
+            }}
+          >
+            {children}
+          </PageErrorBoundary>
         </main>
       </div>
 
-      {/* Mobile Bottom Tab Bar (< 768px) */}
-      <nav
-        className="fixed bottom-0 left-0 right-0 z-40 flex md:hidden items-center justify-around border-t border-slate-200 bg-white/95 backdrop-blur-md h-14 px-1 dark:border-slate-800 dark:bg-slate-900/95"
-        aria-label="Mobile navigation"
-      >
-        {(showLibrary
+      {/* Mobile Bottom Tab Bar (< 768px · max 5 slots, 48px touch targets) */}
+      {(() => {
+        const mobileAllItems: NavItem[] = showLibrary
           ? [
-              ...navItems.slice(0, 4),
+              ...navItems,
               {
                 id: 'library-overview' as NavSection,
                 label: 'Sports Science Library',
@@ -736,32 +836,106 @@ export function AppShell({ children }: { children: ReactNode }) {
                 icon: BookOpen,
               },
             ]
-          : navItems.slice(0, 5)
-        ).map((item) => {
-          const Icon = item.icon;
-          const active =
-            item.id === 'library-overview' ? isLibraryActive : activeNav === item.id;
-          return (
-            <button
-              key={item.id}
-              onClick={() =>
-                item.id === 'library-overview'
-                  ? openLibrarySection('library-overview')
-                  : setNav(item.id)
-              }
-              className={cn(
-                'flex flex-1 flex-col items-center justify-center min-h-[44px] py-1 text-[10px] font-medium cursor-pointer',
-                active
-                  ? 'text-indigo-600 dark:text-indigo-400'
-                  : 'text-slate-500 dark:text-slate-400'
-              )}
+          : navItems;
+        const hasOverflow = mobileAllItems.length > 5;
+        const primaryMobileItems = hasOverflow ? mobileAllItems.slice(0, 4) : mobileAllItems;
+        const overflowMobileItems = hasOverflow ? mobileAllItems.slice(4) : [];
+        const overflowActive = overflowMobileItems.some((item) =>
+          item.id === 'library-overview' ? isLibraryActive : activeNav === item.id
+        );
+
+        return (
+          <>
+            <nav
+              className="fixed bottom-0 left-0 right-0 z-40 flex md:hidden items-center justify-around border-t border-slate-200 bg-white/95 backdrop-blur-md h-16 px-1 dark:border-slate-800 dark:bg-slate-900/95"
+              aria-label="Mobile navigation"
             >
-              <Icon className="h-4 w-4 mb-0.5" />
-              <span className="truncate max-w-[64px]">{item.shortLabel}</span>
-            </button>
-          );
-        })}
-      </nav>
+              {primaryMobileItems.map((item) => {
+                const Icon = item.icon;
+                const active =
+                  item.id === 'library-overview' ? isLibraryActive : activeNav === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setMobileMoreOpen(false);
+                      if (item.id === 'library-overview') {
+                        openLibrarySection('library-overview');
+                      } else {
+                        setNav(item.id);
+                      }
+                    }}
+                    className={cn(
+                      'flex flex-1 flex-col items-center justify-center min-h-[48px] py-1 text-[10px] font-medium cursor-pointer',
+                      active
+                        ? 'text-indigo-600 dark:text-indigo-400'
+                        : 'text-slate-500 dark:text-slate-400'
+                    )}
+                  >
+                    <Icon className="h-4 w-4 mb-0.5" />
+                    <span className="truncate max-w-[64px]">{item.shortLabel}</span>
+                  </button>
+                );
+              })}
+
+              {hasOverflow && (
+                <button
+                  type="button"
+                  onClick={() => setMobileMoreOpen(true)}
+                  className={cn(
+                    'flex flex-1 flex-col items-center justify-center min-h-[48px] py-1 text-[10px] font-medium cursor-pointer',
+                    overflowActive
+                      ? 'text-indigo-600 dark:text-indigo-400'
+                      : 'text-slate-500 dark:text-slate-400'
+                  )}
+                >
+                  <MoreHorizontal className="h-4 w-4 mb-0.5" />
+                  <span className="truncate max-w-[64px]">More</span>
+                </button>
+              )}
+            </nav>
+
+            <Dialog open={mobileMoreOpen} onOpenChange={setMobileMoreOpen}>
+              <DialogContent className="max-w-sm w-[calc(100vw-24px)] rounded-xl">
+                <DialogHeader>
+                  <DialogTitle>More navigation</DialogTitle>
+                </DialogHeader>
+                <div className="space-y-1.5">
+                  {overflowMobileItems.map((item) => {
+                    const Icon = item.icon;
+                    const active =
+                      item.id === 'library-overview' ? isLibraryActive : activeNav === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          setMobileMoreOpen(false);
+                          if (item.id === 'library-overview') {
+                            openLibrarySection('library-overview');
+                          } else {
+                            setNav(item.id);
+                          }
+                        }}
+                        className={cn(
+                          'flex w-full items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left text-sm font-medium min-h-[48px] cursor-pointer',
+                          active
+                            ? 'border-indigo-200 bg-indigo-50 text-indigo-800 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200'
+                            : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200'
+                        )}
+                      >
+                        <Icon className="h-4 w-4 shrink-0" />
+                        <span>{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </DialogContent>
+            </Dialog>
+          </>
+        );
+      })()}
 
       <CommandPalette open={cmdOpen} onOpenChange={setCmdOpen} />
 

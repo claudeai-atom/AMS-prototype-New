@@ -1234,3 +1234,642 @@ export interface ImportBatch {
   undoneByName?: string;
 }
 
+// ============================================================================
+// NUTRITION STAGE 1 TYPES
+// ============================================================================
+
+export type NutritionRequestReason =
+  | 'Food allergy or intolerance'
+  | 'Vegetarian or special diet'
+  | 'Low energy or tiredness'
+  | 'Competition or travel'
+  | 'Injury or recovery'
+  | 'Growth'
+  | 'Other';
+
+export const NUTRITION_REQUEST_REASONS: NutritionRequestReason[] = [
+  'Food allergy or intolerance',
+  'Vegetarian or special diet',
+  'Low energy or tiredness',
+  'Competition or travel',
+  'Injury or recovery',
+  'Growth',
+  'Other',
+];
+
+export type NutritionRequestStatus =
+  | 'Waiting'
+  | 'Assigned'
+  | 'Not taken forward'
+  | 'Already covered';
+
+export interface NutritionSupportRequest {
+  id: string;
+  athleteId: string;
+  requestedById: string;
+  requestedByName: string;
+  requestedByRole: 'Athlete' | 'Coach';
+  reason: NutritionRequestReason;
+  note?: string; // max 200 chars, non-medical
+  createdAt: string; // YYYY-MM-DDTHH:mm
+  status: NutritionRequestStatus;
+  decidedAt?: string;
+  decidedById?: string;
+  decidedByName?: string;
+  notTakenForwardReason?: string;
+  assignmentId?: string;
+  // When Coach submits a request, Athlete receives a neutral prompt before consent/sharing
+  athleteAgreementStatus?: 'Pending' | 'Agreed' | 'Declined';
+  athleteAgreementAt?: string;
+}
+
+export interface NutritionAssignment {
+  id: string;
+  targetType: 'Athlete' | 'Roster';
+  athleteId?: string; // when targetType === 'Athlete'
+  rosterId?: string; // when targetType === 'Roster'
+  // Explicit snapshot of covered members for roster assignments so new roster joiners are NOT silently added
+  coveredAthleteIds: string[];
+  nutritionistId: string;
+  assignedById: string;
+  assignedByName: string;
+  assignedAt: string; // YYYY-MM-DDTHH:mm
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD (required)
+  endedEarlyAt?: string;
+}
+
+export interface NutritionRosterJoinPrompt {
+  id: string;
+  assignmentId: string;
+  rosterId: string;
+  athleteId: string;
+  createdAt: string;
+  status: 'Pending' | 'Added' | 'Not now';
+  decidedAt?: string;
+  decidedByName?: string;
+}
+
+export type NutritionConsentChoice =
+  | 'Pending'
+  | 'Accepted'
+  | 'Not now'
+  | 'Withdrawn';
+
+export interface NutritionConsentRecord {
+  athleteId: string;
+  choice: NutritionConsentChoice;
+  // Set when guardian consent is recorded by Admin for an under-18 athlete
+  guardianConsent?: {
+    date: string; // YYYY-MM-DD
+    givenBy: string;
+    reference: string;
+    recordedById: string;
+    recordedByName: string;
+    recordedAt: string;
+    recordedWhileUnder18: boolean;
+  };
+  acceptedAt?: string;
+  acceptedByUnder18Guardian?: boolean;
+  withdrawnAt?: string;
+  // If athlete turned 18 after guardian consent, adult re-consent is required
+  turned18ReconsentPending?: boolean;
+  coachViewEnabled: boolean; // default true in Stage 1 (Stage 3 admin toggle)
+}
+
+export type FoodPreferenceOption =
+  | 'Veg'
+  | 'Egg'
+  | 'Non-veg'
+  | 'Vegan'
+  | 'Jain'
+  | 'Other';
+
+export const FOOD_PREFERENCE_OPTIONS: FoodPreferenceOption[] = [
+  'Veg',
+  'Egg',
+  'Non-veg',
+  'Vegan',
+  'Jain',
+  'Other',
+];
+
+export type AllergenOption =
+  | 'Peanut'
+  | 'Tree nut'
+  | 'Milk'
+  | 'Egg'
+  | 'Gluten'
+  | 'Soy'
+  | 'Fish'
+  | 'Shellfish'
+  | 'Sesame'
+  | 'Other';
+
+export const ALLERGEN_OPTIONS: AllergenOption[] = [
+  'Peanut',
+  'Tree nut',
+  'Milk',
+  'Egg',
+  'Gluten',
+  'Soy',
+  'Fish',
+  'Shellfish',
+  'Sesame',
+  'Other',
+];
+
+export type AllergySeverity = 'Mild' | 'Moderate' | 'Severe';
+
+export interface NutritionAllergyRow {
+  id: string;
+  allergen: AllergenOption;
+  otherAllergen?: string;
+  severity: AllergySeverity;
+  note?: string;
+}
+
+export interface NutritionSupplementRow {
+  id: string;
+  what: string;
+  whoAdvised: string;
+  note?: string;
+}
+
+export interface NutritionFieldAttribution {
+  enteredById: string;
+  enteredByName: string;
+  enteredByRole: Role;
+  enteredAt: string;
+}
+
+export interface NutritionStarterForm {
+  athleteId: string;
+  status: 'Not started' | 'Draft' | 'Submitted';
+  currentStep: number; // 1..6
+  lastSavedAt?: string;
+  submittedAt?: string;
+  // Stage 2 flag: once a Nutrition check-up is opened, athlete edits lock ("Changes go through your nutritionist.")
+  checkupOpened: boolean;
+
+  foodPreference?: FoodPreferenceOption;
+  foodPreferenceOther?: string;
+  foodPreferenceAttr?: NutritionFieldAttribution;
+
+  noKnownAllergies: boolean;
+  allergies: NutritionAllergyRow[];
+  allergiesAttr?: NutritionFieldAttribution;
+  allergiesConfirmed?: {
+    confirmedDate: string;
+    confirmedById: string;
+    confirmedByName: string;
+    confirmedAt: string;
+  };
+
+  foodsToAvoid: string;
+  foodsToAvoidAttr?: NutritionFieldAttribution;
+
+  dailyRoutine: string;
+  mealTimes: string;
+  routineAttr?: NutritionFieldAttribution;
+
+  noSupplementsTaken: boolean;
+  supplements: NutritionSupplementRow[];
+  supplementsAttr?: NutritionFieldAttribution;
+}
+
+export interface NutritionAccessLogEntry {
+  id: string;
+  actorId: string;
+  actorName: string;
+  actorRole: Role;
+  athleteId?: string;
+  action: string;
+  timestamp: string;
+}
+
+// ============================================================================
+// NUTRITION STAGE 2 TYPES
+// ============================================================================
+
+export type NutritionCheckupType =
+  | 'Intake'
+  | 'Follow-up'
+  | 'Pre-competition'
+  | 'Injury or recovery'
+  | 'Annual review';
+
+export const NUTRITION_CHECKUP_TYPES: NutritionCheckupType[] = [
+  'Intake',
+  'Follow-up',
+  'Pre-competition',
+  'Injury or recovery',
+  'Annual review',
+];
+
+export type NutritionReadinessStage =
+  | 'Not thinking about it'
+  | 'Thinking'
+  | 'Ready'
+  | 'Doing it';
+
+export const NUTRITION_READINESS_STAGES: NutritionReadinessStage[] = [
+  'Not thinking about it',
+  'Thinking',
+  'Ready',
+  'Doing it',
+];
+
+export interface NutritionRecallRow {
+  id: string;
+  time: string;
+  whatEaten: string;
+  howMuch: string;
+}
+
+export interface NutritionCheckupGoal {
+  id: string;
+  description: string;
+  measure: string;
+  targetDate: string; // YYYY-MM-DD
+}
+
+export interface NutritionProblemStatement {
+  what: string;
+  becauseOf: string;
+  shownBy: string;
+}
+
+export interface NutritionCheckup {
+  id: string;
+  athleteId: string;
+  formVersionLabel: 'Check-up form v1';
+  versionNumber: number;
+  type: NutritionCheckupType;
+  status: 'Draft' | 'Submitted';
+  currentStep: number; // 1..7 (A Body..Output)
+  createdAt: string;
+  lastSavedAt: string;
+  submittedAt?: string;
+  createdById: string;
+  createdByName: string;
+
+  // B. Clinical (Nutritionist's own notes; no labs)
+  clinical: {
+    tiredness: boolean;
+    frequentIllness: boolean;
+    stomachIssues: boolean;
+    appetite: boolean;
+    note: string;
+  };
+
+  // C. Diet (24-hour recall)
+  diet: {
+    recallRows: NutritionRecallRow[];
+    skippedMeals: string;
+    fluids: string;
+  };
+
+  // D. Training and recovery
+  trainingRecovery: {
+    dayTypes: string;
+    heatExposure: string;
+    fuellingAroundTraining: string;
+  };
+
+  // E. Environment
+  environment: {
+    foodAccess: string;
+    whoCooks: string;
+    homeOrHostelFood: string;
+    cost: string;
+    travel: string;
+  };
+
+  // F. Behaviour
+  behaviour: {
+    readinessToChange: NutritionReadinessStage | '';
+    concerns: string;
+  };
+
+  // Output (no referral field)
+  output: {
+    findings: string;
+    problemStatement: NutritionProblemStatement;
+    goals: NutritionCheckupGoal[];
+    reviewDate: string; // ordinary date field YYYY-MM-DD
+  };
+}
+
+export type NutritionReviewPromptType =
+  | 'New allergy or conflict'
+  | 'Weight change beyond your limit'
+  | 'Repeated Missed or no data'
+  | 'Athlete reported a concern'
+  | 'New injury or Unfit'
+  | 'Review date passed';
+
+export interface NutritionWeightLimitSetting {
+  athleteId: string;
+  maxDeltaKg?: number;
+  setByName?: string;
+  setAt?: string;
+}
+
+export interface NutritionDismissedPrompt {
+  key: string;
+  dismissedAt: string;
+  dismissedByName: string;
+}
+
+export type NutritionTargetName =
+  | 'Energy'
+  | 'Carbohydrate'
+  | 'Protein'
+  | 'Fat'
+  | 'Fluid'
+  | 'Before training'
+  | 'During training'
+  | 'After training'
+  | 'Other';
+
+export const NUTRITION_TARGET_NAMES: NutritionTargetName[] = [
+  'Energy',
+  'Carbohydrate',
+  'Protein',
+  'Fat',
+  'Fluid',
+  'Before training',
+  'During training',
+  'After training',
+  'Other',
+];
+
+export interface NutritionTarget {
+  id: string;
+  athleteId: string;
+  name: NutritionTargetName;
+  customName?: string;
+  valueOrRange: string;
+  unit: string;
+  source: string;
+  reason: string; // required
+  isWeightLossTarget?: boolean;
+  setById: string;
+  setByName: string;
+  date: string; // YYYY-MM-DD
+  reviewDate: string; // YYYY-MM-DD
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface NutritionReferenceRow {
+  id: string;
+  nutrient: string;
+  rangeText: string;
+  notes: string;
+}
+
+export interface NutritionReferenceValues {
+  version: string;
+  sourceLine: string;
+  updatedAt: string;
+  updatedByName: string;
+  rows: NutritionReferenceRow[];
+}
+
+export type NutritionDayType =
+  | 'Rest or light'
+  | 'Moderate'
+  | 'Hard'
+  | 'Competition'
+  | 'Travel';
+
+export const NUTRITION_DAY_TYPES: NutritionDayType[] = [
+  'Rest or light',
+  'Moderate',
+  'Hard',
+  'Competition',
+  'Travel',
+];
+
+export type NutritionTemplatePreference =
+  | 'Veg'
+  | 'Egg'
+  | 'Non-veg'
+  | 'Vegan'
+  | 'Jain';
+
+export const NUTRITION_TEMPLATE_PREFERENCES: NutritionTemplatePreference[] = [
+  'Veg',
+  'Egg',
+  'Non-veg',
+  'Vegan',
+  'Jain',
+];
+
+export type NutritionTemplateStatus = 'Draft' | 'Approved' | 'Retired';
+
+export interface NutritionMealItem {
+  id: string;
+  foodGroup: string;
+  householdPortion: string;
+  allergenTags: AllergenOption[];
+  preferenceTag: NutritionTemplatePreference;
+  doNotFollow?: boolean;
+  doNotFollowReason?: string;
+}
+
+export interface NutritionMealSlot {
+  id: string;
+  slotName: string;
+  timeOffset: string;
+  items: NutritionMealItem[];
+  swapNotes?: string;
+}
+
+export interface NutritionTemplatePreferenceVariant {
+  preference: NutritionTemplatePreference;
+  summary: string;
+  slots: NutritionMealSlot[];
+}
+
+export interface NutritionTemplate {
+  id: string;
+  seriesId: string;
+  name: string;
+  dayType: NutritionDayType;
+  preference: NutritionTemplatePreference;
+  status: NutritionTemplateStatus;
+  version: number;
+  authorId: string;
+  authorName: string;
+  createdAt: string;
+  updatedAt: string;
+  approvedById?: string;
+  approvedByName?: string;
+  approvedAt?: string;
+  retiredById?: string;
+  retiredByName?: string;
+  retiredAt?: string;
+  slots: NutritionMealSlot[];
+  preferenceVariants: NutritionTemplatePreferenceVariant[];
+  notes: string;
+}
+
+export type NutritionPlanStatus = 'Draft' | 'Published' | 'Ended';
+
+export interface NutritionPlanDayVersion {
+  id: string;
+  dayType: NutritionDayType;
+  slots: NutritionMealSlot[];
+}
+
+export interface NutritionPlanVersionSnapshot {
+  version: number;
+  publishedAt: string;
+  publishedById: string;
+  publishedByName: string;
+  whatChanged: string;
+  goal: string;
+  startDate: string;
+  reviewDate: string;
+  confirmedDayType?: NutritionDayType;
+  targetSnapshots: Array<{
+    id: string;
+    name: string;
+    valueOrRange: string;
+    unit: string;
+    reason: string;
+  }>;
+  dayVersions: NutritionPlanDayVersion[];
+  hydrationNotes: string;
+  beforeTrainingNotes: string;
+  duringTrainingNotes: string;
+  afterTrainingNotes: string;
+  competitionNotes: string;
+  instructions: string;
+}
+
+export interface NutritionPlan {
+  id: string;
+  athleteId: string;
+  sourceType: 'Template' | 'Copy' | 'Blank';
+  sourceTemplateId?: string;
+  copiedFromPlanId?: string;
+  goal: string;
+  startDate: string; // YYYY-MM-DD
+  reviewDate: string; // YYYY-MM-DD
+  suggestedDayType?: NutritionDayType;
+  confirmedDayType?: NutritionDayType;
+  targetIds: string[];
+  dayVersions: NutritionPlanDayVersion[];
+  hydrationNotes: string;
+  beforeTrainingNotes: string;
+  duringTrainingNotes: string;
+  afterTrainingNotes: string;
+  competitionNotes: string;
+  instructions: string;
+  version: number;
+  status: NutritionPlanStatus;
+  whatChanged: string;
+  createdById: string;
+  createdByName: string;
+  createdAt: string;
+  updatedAt: string;
+  publishedById?: string;
+  publishedByName?: string;
+  publishedAt?: string;
+  endedById?: string;
+  endedByName?: string;
+  endedAt?: string;
+  endReason?: string;
+  versions: NutritionPlanVersionSnapshot[];
+}
+
+// ============================================================================
+// NUTRITION STAGE 3 TYPES
+// ============================================================================
+
+export type CoachNutritionViewMode = 'Off' | 'Follow-up only' | 'Plan and follow-up';
+
+export interface NutritionAdminSettings {
+  coachView: CoachNutritionViewMode; // default 'Plan and follow-up'
+  lateMealEntryHours: number; // default 48
+  defaultCoverageLimitPct: number; // default 50
+}
+
+export type NutritionMealCheckStatus = 'Had it' | 'Partly' | 'Missed';
+
+export interface NutritionMealLogEntry {
+  id: string;
+  athleteId: string;
+  planId: string;
+  planVersion: number;
+  dayType: NutritionDayType;
+  slotId: string;
+  slotName: string;
+  scheduledDate: string; // YYYY-MM-DD
+  status: NutritionMealCheckStatus;
+  loggedAt: string; // YYYY-MM-DDTHH:mm
+  viaAteAsPlanned?: boolean;
+}
+
+export const NUTRITION_ACTION_CARD_PRESETS: string[] = [
+  'Give a drink break',
+  'Allow a snack before training',
+  'Allow water bottle courtside',
+  'Give recovery snack window after training',
+];
+
+export interface NutritionActionCard {
+  id: string;
+  title: string;
+  targetType: 'Athlete' | 'Roster';
+  athleteId?: string;
+  rosterId?: string;
+  validFrom: string; // YYYY-MM-DD
+  validTo: string; // YYYY-MM-DD
+  createdById: string;
+  createdByName: string;
+  createdAt: string;
+  doneByCoachId?: string;
+  doneByCoachName?: string;
+  doneAt?: string;
+}
+
+export interface NutritionFollowUpState {
+  athleteId: string;
+  needsReminder: boolean;
+  coverageLimitPct?: number; // overrides Admin defaultCoverageLimitPct when set
+  updatedByName?: string;
+  updatedAt?: string;
+}
+
+export interface NutritionCoachHideRecord {
+  athleteId: string;
+  hidden: boolean;
+  reason: string; // Private to Nutritionist; coach only sees "Not available"
+  updatedById: string;
+  updatedByName: string;
+  updatedAt: string;
+}
+
+export interface NutritionCoachReviewRequest {
+  id: string;
+  athleteId: string;
+  coachId: string;
+  coachName: string;
+  createdAt: string;
+  status: 'Waiting' | 'Reviewed';
+  reviewedByName?: string;
+  reviewedAt?: string;
+}
+
+export interface NutritionInstructionAck {
+  athleteId: string;
+  planId: string;
+  version: number;
+  instructionKey: string;
+  ackedAt: string;
+}

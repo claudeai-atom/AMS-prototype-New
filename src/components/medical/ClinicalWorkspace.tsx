@@ -17,7 +17,6 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import {
-  DEMO_THRESHOLDS,
   calculateTimeOut,
   canCreateOrEditCaseFile,
   canPhysioModifyLimits,
@@ -533,12 +532,7 @@ export function ClinicalWorkspace({
           </Card>
           <Card>
             <CardContent className="py-3.5">
-              <div className="flex items-center justify-between gap-1 text-xs text-slate-500">
-                <span>Inaction &gt;24h</span>
-                <span className="rounded border border-slate-200 px-1 py-0.5 text-[9px] dark:border-slate-700">
-                  {DEMO_THRESHOLDS.label}
-                </span>
-              </div>
+              <div className="text-xs text-slate-500">Inaction &gt;24h</div>
               <div className="mt-1 font-mono text-2xl font-semibold text-indigo-600 dark:text-indigo-400">
                 {inactionAlertList.length}
               </div>

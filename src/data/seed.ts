@@ -1,5 +1,6 @@
 import { addDays, createSeededRng, formatDurationMins } from '../lib/utils';
 import { createLibrarySeedData, type LibrarySeedData } from './librarySeed';
+import { createNutritionSeedData, type NutritionSeedSlice } from './nutritionSeed';
 import type {
   AppNotification,
   Athlete,
@@ -97,7 +98,7 @@ export function buildTemplateStages(completedUpToStage: number): ReturnPlanStage
   }));
 }
 
-export interface SeedState extends LibrarySeedData {
+export interface SeedState extends LibrarySeedData, NutritionSeedSlice {
   users: UserPerson[];
   rosters: Roster[];
   venues: Venue[];
@@ -294,6 +295,7 @@ export function createSeedData(): SeedState {
       id: 'ath-aarav',
       name: 'Aarav Singh',
       age: 17,
+      dateOfBirth: '2008-11-28',
       gender: 'Male',
       isMinor: true,
       sport: 'Football',
@@ -3695,6 +3697,7 @@ export function createSeedData(): SeedState {
   };
 
   const librarySeed = createLibrarySeedData(athletes, TODAY_DATE);
+  const nutritionSeed = createNutritionSeedData(TODAY_DATE);
 
   return {
     users,
@@ -3710,5 +3713,6 @@ export function createSeedData(): SeedState {
     settings,
     performanceResults,
     ...librarySeed,
+    ...nutritionSeed,
   };
 }

@@ -89,6 +89,10 @@ import {
   ReadinessChip,
 } from '../ui/status-badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
+import { canCoachSeeAthleteForRequest } from '../../lib/nutritionRules';
+import { AthleteNutritionTab } from '../nutrition/AthleteNutritionTab';
+import { CoachNutritionView } from '../nutrition/CoachNutritionView';
+import { CoachNutritionRequestControl } from '../nutrition/NutritionRequestModal';
 import { MarkAvailabilityModal } from './MarkAvailabilityModal';
 import { WeeklyLoadVsPlanCard } from './WeeklyLoadVsPlanCard';
 
@@ -108,6 +112,8 @@ export function AthleteProfilePage() {
     librarySettings,
     testResults,
     athleteTestBaselines,
+    nutritionAdminSettings,
+    athleteProfileInitialTab,
     demoClock,
     activeRole,
     activeUserId,
@@ -143,13 +149,26 @@ export function AthleteProfilePage() {
     Breadths: true,
   });
 
+  const athlete = athletes.find((a) => a.id === selectedAthleteId);
+
+  const canSeeNutritionTab =
+    activeRole === 'Nutritionist' ||
+    activeRole === 'Admin' ||
+    (activeRole === 'Coach' &&
+      nutritionAdminSettings.coachView !== 'Off' &&
+      Boolean(athlete) &&
+      canCoachSeeAthleteForRequest(athlete!, activeUserId, rosters));
+
   useEffect(() => {
-    setActiveTab('overview');
+    const initial =
+      athleteProfileInitialTab === 'nutrition' && !canSeeNutritionTab
+        ? 'overview'
+        : athleteProfileInitialTab || 'overview';
+    setActiveTab(initial);
     setPerfSubTab('overview');
     setSelectedDetailTestId('');
-  }, [selectedAthleteId]);
+  }, [selectedAthleteId, athleteProfileInitialTab, canSeeNutritionTab]);
 
-  const athlete = athletes.find((a) => a.id === selectedAthleteId);
   if (!athlete) {
     return (
       <EmptyState
@@ -527,6 +546,7 @@ export function AthleteProfilePage() {
               Assign / Reassign Clinician
             </Button>
           )}
+          <CoachNutritionRequestControl athlete={athlete} />
         </div>
       </div>
 
@@ -538,6 +558,9 @@ export function AthleteProfilePage() {
           <TabsTrigger value="readiness">Readiness</TabsTrigger>
           <TabsTrigger value="availability">Availability</TabsTrigger>
           <TabsTrigger value="performance">Performance</TabsTrigger>
+          {canSeeNutritionTab && (
+            <TabsTrigger value="nutrition">Nutrition</TabsTrigger>
+          )}
         </TabsList>
 
         {/* 1. OVERVIEW */}
@@ -1435,7 +1458,6 @@ export function AthleteProfilePage() {
                   <span>Open rankings</span>
                 </Button>
               )}
-              <StatusChip label="Demo data" tone="neutral" />
             </div>
           </div>
 
@@ -1966,6 +1988,16 @@ export function AthleteProfilePage() {
             </div>
           )}
         </TabsContent>
+
+        {canSeeNutritionTab && (
+          <TabsContent value="nutrition" className="space-y-4 text-xs">
+            {activeRole === 'Coach' ? (
+              <CoachNutritionView athlete={athlete} />
+            ) : (
+              <AthleteNutritionTab athlete={athlete} />
+            )}
+          </TabsContent>
+        )}
       </Tabs>
 
       {/* Clear Other Modal */}

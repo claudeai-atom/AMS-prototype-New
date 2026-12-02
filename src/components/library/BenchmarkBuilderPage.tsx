@@ -421,7 +421,7 @@ export function BenchmarkBuilderPage({
     <div className="space-y-4">
       <PageHeader
         title={existing ? `Edit Benchmark · ${existing.name}` : 'New benchmark'}
-        subtitle="Demo data · Set source, target measure, non-overlapping demographic rows, and send for Admin approval."
+        subtitle="Set source, target measure, non-overlapping demographic rows, and send for Admin approval."
         backLabel="Back to Benchmarks"
         onBack={onClose}
         actions={
@@ -438,7 +438,6 @@ export function BenchmarkBuilderPage({
                 }
               />
             )}
-            <StatusChip label="Demo data" tone="neutral" />
           </div>
         }
       />
@@ -463,7 +462,7 @@ export function BenchmarkBuilderPage({
       {step === 1 && (
         <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-4 dark:border-slate-800 dark:bg-slate-900 text-xs">
           <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
-            Demo data · Enter the reference source first (for example: normative handbook, NGB standard, or internal HPC cohort).
+            Enter the reference source first (for example: normative handbook, NGB standard, or internal HPC cohort).
           </div>
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -475,7 +474,7 @@ export function BenchmarkBuilderPage({
                 id="benchmark-source"
                 value={source}
                 onChange={(e) => setSource(e.target.value)}
-                placeholder="e.g., Apex HPC Reference Cohort 2026 (Demo data)"
+                placeholder="e.g., Apex HPC Reference Cohort 2026"
                 className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-800"
               />
               {errors
@@ -495,7 +494,7 @@ export function BenchmarkBuilderPage({
                 id="benchmark-name"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="e.g., CMJ Senior Bands (Demo data)"
+                placeholder="e.g., CMJ Senior Bands"
                 className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-800"
               />
               {errors
@@ -1134,7 +1133,6 @@ export function BenchmarkBuilderPage({
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                 {name || 'Untitled Benchmark'}
               </h2>
-              <StatusChip label="Demo data" tone="neutral" />
             </div>
             <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               <div>

@@ -872,7 +872,7 @@ export function AthleteExperience({
                 My Performance &amp; Test Results
               </h2>
               <p className="text-slate-500">
-                Published test results with plain-language comparisons (Demo data).
+                Published test results with plain-language comparisons.
               </p>
             </div>
             <Button
@@ -1045,7 +1045,7 @@ export function AthleteExperience({
               My Rosters
             </h2>
             <p className="text-slate-500">
-              Squad membership and test rankings when enabled by Admin (Demo data).
+              Squad membership and test rankings when enabled by Admin.
             </p>
           </div>
 

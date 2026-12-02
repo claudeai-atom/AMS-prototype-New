@@ -15,6 +15,10 @@ import { TestingRoundsPage } from './components/library/TestingRoundsPage';
 import { TestsLibraryPage } from './components/library/TestsLibraryPage';
 import { TeamManagerDashboard } from './components/manager/TeamManagerDashboard';
 import { ClinicalWorkspace } from './components/medical/ClinicalWorkspace';
+import { AdminNutritionPage } from './components/nutrition/AdminNutritionPage';
+import { AthleteNutritionPage } from './components/nutrition/AthleteNutritionPage';
+import { NutritionWorkspacePage } from './components/nutrition/AthleteNutritionTab';
+import { NutritionQueuePage } from './components/nutrition/NutritionQueuePage';
 import { ProgrammesPage } from './components/programmes/ProgrammesPage';
 import { SessionDetailPage } from './components/sessions/SessionDetailPage';
 import { AthleteProfilePage } from './components/shared/AthleteProfilePage';
@@ -153,6 +157,19 @@ function ViewRouter() {
       }
       return <LibrarySettingsPage />;
     }
+  }
+
+  if (activeNav === 'nutrition-admin') {
+    return <AdminNutritionPage />;
+  }
+  if (activeNav === 'nutrition-queue') {
+    return <NutritionQueuePage />;
+  }
+  if (activeNav === 'nutrition') {
+    return <NutritionWorkspacePage />;
+  }
+  if (activeNav === 'my-nutrition') {
+    return <AthleteNutritionPage />;
   }
 
   return <CalendarView />;

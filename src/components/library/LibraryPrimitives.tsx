@@ -74,9 +74,11 @@ export function PageHeader({
 export function StatusChip({
   label,
   tone = 'neutral',
+  icon,
 }: {
   label: string;
   tone?: 'neutral' | 'amber' | 'indigo' | 'emerald' | 'rose' | 'slate';
+  icon?: ReactNode;
 }) {
   const styles: Record<string, string> = {
     neutral:
@@ -111,7 +113,7 @@ export function StatusChip({
         styles[tone]
       )}
     >
-      {Icon && <Icon className="h-3 w-3 shrink-0" />}
+      {icon ?? (Icon ? <Icon className="h-3 w-3 shrink-0" /> : null)}
       <span>{label}</span>
     </span>
   );
